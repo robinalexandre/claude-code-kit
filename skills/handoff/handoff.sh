@@ -719,7 +719,7 @@ scope_text() {
 review_text() {
   cat << EOF
 
-The review, of the pull request $1 (gh pr view and gh pr diff for GitHub; for Azure DevOps az repos pr show, then git fetch origin refs/pull/<id>/merge and git diff of it against its first parent; git show for the code around a change):
+The review, of the pull request $1. The runner fetched its code as origin/pr-review$( [[ "$1" == *github.com* ]] && echo ' (its head: git diff origin/HEAD...origin/pr-review)' || echo ' (its merge commit: git diff origin/pr-review^1 origin/pr-review)'); git show and Read for the code around a change, gh pr view and gh pr diff (GitHub) or az repos pr show (Azure DevOps) for its description and discussion:
 - Keep only blocker and major problems: bugs, security holes, data loss, broken behaviour, missing pieces the change needs. Leave minor points, style and nits out.
 - Just before the STATUS line, end with the review in a block fenced by \`\`\`review and \`\`\`, holding one JSON object: {"event": "REQUEST_CHANGES" or "APPROVE", "body": "a short overall comment, only what does not belong on one line (required with REQUEST_CHANGES)", "comments": [{"path": "the file, from the repo's root", "line": the line in the new version of the file, inside the diff, "body": "the problem and how to fix it"}]}.
 - One comment per problem, at its exact line. REQUEST_CHANGES when there is at least one; APPROVE, with no comments, when there is none.
@@ -862,6 +862,18 @@ run_note() {
     finish "$f" failed "$(cat "$RUNS/$id/error")"
     return 0
   fi
+  if [ "$scope" = review ]; then
+    local ref=""
+    if [[ "$(field "$snap" pr)" =~ /pull/([0-9]+)$ ]]; then
+      ref="refs/pull/${BASH_REMATCH[1]}/head"
+    elif [[ "$(field "$snap" pr)" =~ /pullrequest/([0-9]+)$ ]]; then
+      ref="refs/pull/${BASH_REMATCH[1]}/merge"
+    fi
+    [ -n "$ref" ] && git -C "$work" fetch -q origin "+$ref:refs/remotes/origin/pr-review" > /dev/null 2>&1 || {
+      finish "$f" needs-you "Could not fetch the pull request ${ref:-named in pr:} from origin: is it still open, and does this computer reach the repo?"
+      return 0
+    }
+  fi
   if [ -n "$session" ]; then
     prompt="The user answered on \"$(field "$snap" from)\". Their latest reply, at the end of the note's Replies:
 
@@ -875,7 +887,8 @@ Carry on with the same scope and rules, and end with the same kind of report and
   [ -n "$session" ] && args+=(--resume "$session")
   case "$scope" in
     read) args+=(--allowedTools 'Read,Grep,Glob,WebSearch,WebFetch,Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(ls:*)') ;;
-    review) args+=(--allowedTools 'Read,Grep,Glob,WebSearch,WebFetch,Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git fetch:*),Bash(ls:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(az repos pr show:*)') ;;
+    # No git fetch for Claude (its --upload-pack runs a command): the runner fetched the PR.
+    review) args+=(--allowedTools 'Read,Grep,Glob,WebSearch,WebFetch,Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(ls:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(az repos pr show:*)') ;;
     *) args+=(--allowedTools "Read,Grep,Glob,Edit,Write,NotebookEdit,WebSearch,WebFetch,$(edit_bash)"
       --disallowedTools 'Bash(git push:*),Bash(gh pr:*),Bash(gh api:*),Bash(az repos:*),Bash(git remote:*),Bash(ssh:*),Bash(scp:*)') ;;
   esac
