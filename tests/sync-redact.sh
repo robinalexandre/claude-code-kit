@@ -36,7 +36,15 @@ printf '%s\n' \
   'open /connect?customToken=<firebase custom token> or ?oauth_token=...' \
   'curl -H "Authorization2: Bearer abcdefghijklmnopqrstuvwxyzabcdef"' \
   'token=<x>hunter3 and secret=...hunter4' \
-  '# POST with `X-Atlassian-Token: no-check`, then stop' > "$F"
+  '# POST with `X-Atlassian-Token: no-check`, then stop' \
+  'secret = {' \
+  '    self.token = token' \
+  '    token: str' \
+  '_URL_PASSWORD = r"((?:[^\s@\"]|@)+)"' \
+  'password = b"hunter5"' \
+  '    separator, count, secret = columns' \
+  '    log(f"could not record it next to the token: {error}")' \
+  'user, password = "hunter6", "x"' > "$F"
 cp "$F" "$WORK/original.py"
 bash "$A/sync.sh" now > /dev/null 2>&1
 S="$A/claude/skills/demo/demo.py"
@@ -52,6 +60,14 @@ check "placeholders are kept" 'grep -qxF "open /connect?customToken=<firebase cu
 check "a letters-only bearer token is masked" '! grep -q abcdefghijklmnopqrstuvwxyzabcdef "$S"'
 check "a placeholder glued to a value does not hide it" '! grep -qE "hunter3|hunter4" "$S"'
 check "a known word in inline code is kept" 'grep -qxF "# POST with \`X-Atlassian-Token: no-check\`, then stop" "$S"'
+check "a literal opened at the end of its line is kept" 'grep -qxF "secret = {" "$S"'
+check "a variable named after the setting is kept" 'grep -qxF "    self.token = token" "$S"'
+check "a bare type annotation is kept" 'grep -qxF "    token: str" "$S"'
+check "a regular expression is kept" 'grep -qxF "_URL_PASSWORD = r\"((?:[^\\s@\\\"]|@)+)\"" "$S"'
+check "a prefixed string is masked, its prefix kept" 'grep -qxF "password = b\"__SECRET__\"" "$S" && ! grep -q hunter5 "$S"'
+check "a tuple unpacked from a variable is kept" 'grep -qxF "    separator, count, secret = columns" "$S"'
+check "an f-string field is kept" 'grep -qxF "    log(f\"could not record it next to the token: {error}\")" "$S"'
+check "a literal in a tuple is masked" '! grep -q hunter6 "$S"'
 check "the local file keeps its values" 'cmp -s "$F" "$WORK/original.py"'
 
 echo "$fails problem(s)"
