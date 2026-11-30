@@ -244,20 +244,23 @@ def secret_name: test("key|token|secret|pass|pwd|auth|cred|cookie|session|privat
 # a shell default (${X_TOKEN:-}), a YAML/HTTP keyword or a type name (token: str),
 # the variable named after the setting (self.token = token), a bracket that opens
 # a literal on the next lines (secret = {), a quoted regular expression ("((?:",
-# "[^") or an f-string field ({error}). A line that only unpacks a variable into
-# names (separator, count, secret = columns) is kept whole.
+# "[^") or an f-string field ({error}). A line that only unpacks a snake_case
+# variable into names (separator, count, secret = columns) skips this rule only;
+# known token formats, URL passwords and Authorization values are masked anywhere.
 # A string prefix (r"", b"", f"") is kept and the content of the string is the value.
 # The name may end an identifier after `_` or a camelCase hump (db_password,
 # accessToken), never mid-word.
 def ref_end: "(?=[\\s\"\\x27&),;`]|$)";
 def ref: "(?:\\$|<[^>\\n\"\\x27&|;]{1,60}>" + ref_end + "|\\{\\{|%\\w+%|\\.\\.\\." + ref_end + ")";
 def not_value: "(?!" + ref + ")(?!-?\\})(?![A-Za-z_][A-Za-z0-9_.]*[(\\[])(?![A-Za-z_][A-Za-z0-9_.]* +=(?!=))(?![A-Z][A-Z0-9]*_[A-Z0-9_]*(?![A-Za-z0-9]))(?!(?i:write|read|none|no-check|true|false|null|required|optional|str|bytes|int|float|bool|string|number|boolean|any)(?![^\\s\"\\x27`,;)]))(?!(?i:\\k<n>)" + ref_end + ")(?![\\[({] *$)(?!(?<=[\"\\x27])(?:\\((?:\\?|\\()|\\[\\^))(?!\\{[A-Za-z_][A-Za-z0-9_.]*\\}" + ref_end + ")";
-def redact_str:
+def redact_strong:
   gsub("sk-ant-[A-Za-z0-9_-]{20,}|xkeysib-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]+|(sk|pk|rk)_(live|test)_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}"; "__SECRET__")
   | gsub("(?<p>[A-Za-z][A-Za-z0-9+.-]*://[^/\\s:@]+:)(?!\\$\\{?\\w+\\}?@|<[^>]+>@|\\{\\{)[^@\\s/]+@"; "\(.p)__SECRET__@")
   | gsub("(?<p>(?i:authorization) *: *(?:(?i:bearer|basic|token|digest) +)?)(?!" + ref + ")[A-Za-z0-9._~+/=-]{8,}"; "\(.p)__SECRET__")
   | gsub("(?<p>(?<![A-Za-z0-9_])(Bearer|Basic|Token) +)(?!" + ref + ")(?![a-z]{1,20}(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]{8,}"; "\(.p)__SECRET__")
-  | gsub("(?<p>sshpass +-p *[\"\\x27]?)(?!\\$)[^\\s\"\\x27]+"; "\(.p)__SECRET__")
+  | gsub("(?<p>sshpass +-p *[\"\\x27]?)(?!\\$)[^\\s\"\\x27]+"; "\(.p)__SECRET__");
+def redact_str:
+  redact_strong
   | gsub("(?<p>(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?<n>(?i:password|passwd|pass|pwd|passphrase|token|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credentials?))[\"\\x27]? *[=:] *(?>(?:[rbfuRBFU]{1,2}(?=[\"\\x27]))?[\"\\x27]?))" + not_value + "[^\\s&\"\\x27`),;]+"; "\(.p)__SECRET__");
 # Values of secret-looking keys, except references like $VAR, <placeholder>, {{x}}.
 def redact_keys:
@@ -302,7 +305,7 @@ def redact_any:
 def fill_any($loc):
   (if (.mcpServers | type) == "object" then .mcpServers |= with_entries(.key as $k | .value |= fill($loc | at("mcpServers") | at($k))) else . end)
   | fill_settings($loc);
-def redact_line: if test("^\\s*[A-Za-z_][A-Za-z0-9_]*(?:, *[A-Za-z_][A-Za-z0-9_]*)+ *= *[A-Za-z_][A-Za-z0-9_.]*\\s*$") then . else redact_str end;
+def redact_line: if test("^\\s*[A-Za-z_][A-Za-z0-9_]*(?:, *[A-Za-z_][A-Za-z0-9_]*)+ *= *(?![a-z0-9_.]*[0-9]{3})[a-z_][a-z0-9_.]*\\s*$") then redact_strong else redact_str end;
 def text_redact: split("\n") | map(redact_line) | join("\n");
 def secret_lines: split("\n") | map(select(redact_line != .));
 # Puts back each line whose redaction matches a line of $loc, in order when

@@ -47,7 +47,9 @@ printf '%s\n' \
   'user, password = "hunter6", "x"' \
   'password=password!hunter7' \
   'token: {a}hunter8' \
-  'user: bob, password = hunter9' > "$F"
+  'user: bob, password = hunter9' \
+  'user, api_key = sk_live_abcdefghijklmnop1234' \
+  'user, password = hunter2024' > "$F"
 cp "$F" "$WORK/original.py"
 bash "$A/sync.sh" now > /dev/null 2>&1
 S="$A/claude/skills/demo/demo.py"
@@ -74,6 +76,8 @@ check "a literal in a tuple is masked" '! grep -q hunter6 "$S"'
 check "a value that only starts with the name is masked" '! grep -q hunter7 "$S"'
 check "a value that only starts with a field is masked" '! grep -q hunter8 "$S"'
 check "a pair in prose is masked" '! grep -q hunter9 "$S"'
+check "a known token in a tuple line is masked" '! grep -q sk_live_abcdefghijklmnop1234 "$S"'
+check "a value with a run of digits in a tuple line is masked" '! grep -q hunter2024 "$S"'
 check "the local file keeps its values" 'cmp -s "$F" "$WORK/original.py"'
 
 echo "$fails problem(s)"
