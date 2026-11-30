@@ -91,6 +91,7 @@ case "$STUB" in
   done) echo two > b.txt && git add b.txt && git commit -qm "feat: add b" ;;
   needs) printf '{"result": "Which table?\\nSTATUS: needs-you", "session_id": "s-1", "is_error": false}\n'; exit 0 ;;
   fail) echo "boom" >&2; exit 1 ;;
+  review) jq -n --arg r "$STUB_RESULT" '{result: $r, session_id: "s-r", is_error: false}'; exit 0 ;;
 esac
 printf '{"result": "Added b.\\nSTATUS: done", "session_id": "s-2", "is_error": false}\n'
 EOF
@@ -222,6 +223,69 @@ awk 'NR > 1 && $0 == "---" && !d { print "status: running"; print "run_by: lapto
   mv "$T/cut" "$CLAUDE_HANDOFFS_DIR/cut.md"
 H on-sync
 check "a run whose process is gone is marked failed, not run again" '[ "$(field cut status)" = failed ] && grep -q "Interrupted" "$CLAUDE_HANDOFFS_DIR/cut.md"'
+
+# A signer that is not a computer (the user's app on a server, for notes written on the phone):
+# its notes run once its key is trusted here, and a review run's verdict is posted by the runner.
+A() { HANDOFF_MACHINE=app HANDOFF_RUNS_DIR="$T/app-runs" H "$@"; }
+app_note() {
+  printf -- '---\ntitle: %s\nfrom: iphone\ndate: 2026-01-02 10:00\nrepo: owner/app\nbranch: feat/x\nfor: laptop\nrun: now\nscope: review\npr: %s\n---\n\n## Next steps\nReview it.\n' \
+    "$2" "${3:-https://github.com/owner/app/pull/4}" > "$CLAUDE_HANDOFFS_DIR/$1.md"
+  A sign "$1" > /dev/null
+}
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" << 'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GH_LOG.args"
+prev=""
+for a; do [ "$prev" = --input ] && { cat "$a" >> "$GH_LOG"; echo >> "$GH_LOG"; input=$a; }; prev=$a; done
+if [ -n "${GH_FAIL_LINES:-}" ] && [ "$(jq '.comments | length' "$input")" -gt 0 ]; then echo "HTTP 422: line must be part of the diff" >&2; exit 1; fi
+echo '{"html_url": "https://github.com/owner/app/pull/4#pullrequestreview-9"}'
+EOF
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh"
+app_fp=$(A key | cut -d' ' -f2)
+app_note rev "Review PR 4"
+check "a signer that is not a computer does not run before it is trusted" '! H due | grep -qx rev && ! H run rev 2> /dev/null'
+H trust app "$app_fp" > /dev/null
+check "and runs once trusted, though the note comes from a phone" 'H due | grep -qx rev'
+sub rev 's/^pr: .*/pr: https:\/\/github.com\/owner\/other\/pull\/4/'
+check "the pr a signature covers cannot be changed" '! H due | grep -qx rev'
+app_note rev "Review PR 4"
+STUB=review STUB_RESULT='Two problems.
+```review
+{"event": "REQUEST_CHANGES", "body": "Two blockers.", "comments": [{"path": "a.txt", "line": 1, "body": "Wrong value."}, {"path": "b.txt", "line": 2, "body": "Missing test."}]}
+```
+STATUS: done' H run rev
+check "a review run gets read tools and the PR's, never Edit nor gh api" 'grep -q "Bash(gh pr diff:\*)" "$STUB_ARGS" && ! grep -q "Edit" "$STUB_ARGS" && ! grep -q "gh api" "$STUB_ARGS"'
+check "and is told how to give its review" 'grep -q "One comment per problem, at its exact line" "$STUB_ARGS" && grep -q "pull/4" "$STUB_ARGS"'
+check "the runner posts one comment per problem on its line and requests changes" '[ "$(field rev status)" = done ] && grep -q "repos/owner/app/pulls/4/reviews" "$GH_LOG.args" &&
+  [ "$(jq -sr ".[-1] | [.event, (.comments | length), .comments[0].path, .comments[0].line, .comments[0].side, .body] | join(\" \")" "$GH_LOG")" = "REQUEST_CHANGES 2 a.txt 1 RIGHT Two blockers." ]'
+check "the note says what was posted, without the JSON" 'grep -q "Review posted: changes requested, 2 comment(s) on the lines. https://github.com/owner/app/pull/4#pullrequestreview-9" "$CLAUDE_HANDOFFS_DIR/rev.md" && ! grep -q "\"event\"" "$CLAUDE_HANDOFFS_DIR/rev.md"'
+app_note ok "Review PR 4 again"
+STUB=review STUB_RESULT='Fine.
+```review
+{"event": "APPROVE", "body": "", "comments": []}
+```
+STATUS: done' H run ok
+check "no problem approves it" '[ "$(jq -sr ".[-1].event" "$GH_LOG")" = APPROVE ] && grep -q "Review posted: approved" "$CLAUDE_HANDOFFS_DIR/ok.md"'
+app_note far "Line outside the diff"
+GH_FAIL_LINES=1 STUB=review STUB_RESULT='```review
+{"event": "REQUEST_CHANGES", "body": "One.", "comments": [{"path": "a.txt", "line": 90, "body": "Off."}]}
+```
+STATUS: done' H run far
+check "a line outside the diff goes into the review's comment instead" '[ "$(field far status)" = done ] && [ "$(jq -sr ".[-1] | [.event, (.comments | length)] | join(\" \")" "$GH_LOG")" = "REQUEST_CHANGES 0" ] && jq -sr ".[-1].body" "$GH_LOG" | grep -q "a.txt:90"'
+app_note none "No review block"
+STUB=review STUB_RESULT='I looked.
+STATUS: done' H run none
+check "a run that gives no review posts nothing and asks" '[ "$(field none status)" = needs-you ] && grep -q "Review not posted: the run ended without a valid review block" "$CLAUDE_HANDOFFS_DIR/none.md"'
+app_note elsewhere "PR in another repo" https://github.com/owner/other/pull/4
+n=$(wc -l < "$GH_LOG.args")
+STUB=review STUB_RESULT='```review
+{"event": "APPROVE", "comments": []}
+```
+STATUS: done' H run elsewhere
+check "a pr outside the note's repo is never posted on" '[ "$(field elsewhere status)" = needs-you ] && [ "$(wc -l < "$GH_LOG.args")" -eq "$n" ]'
+rm -f "$CLAUDE_HANDOFFS_DIR"/{rev,ok,far,none,elsewhere}.md
 
 # The sender's side: the same notes seen from desk.
 echo desk > "$HOME/.claude-sync/.machine"
