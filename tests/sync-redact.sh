@@ -44,7 +44,10 @@ printf '%s\n' \
   'password = b"hunter5"' \
   '    separator, count, secret = columns' \
   '    log(f"could not record it next to the token: {error}")' \
-  'user, password = "hunter6", "x"' > "$F"
+  'user, password = "hunter6", "x"' \
+  'password=password!hunter7' \
+  'token: {a}hunter8' \
+  'user: bob, password = hunter9' > "$F"
 cp "$F" "$WORK/original.py"
 bash "$A/sync.sh" now > /dev/null 2>&1
 S="$A/claude/skills/demo/demo.py"
@@ -68,6 +71,9 @@ check "a prefixed string is masked, its prefix kept" 'grep -qxF "password = b\"_
 check "a tuple unpacked from a variable is kept" 'grep -qxF "    separator, count, secret = columns" "$S"'
 check "an f-string field is kept" 'grep -qxF "    log(f\"could not record it next to the token: {error}\")" "$S"'
 check "a literal in a tuple is masked" '! grep -q hunter6 "$S"'
+check "a value that only starts with the name is masked" '! grep -q hunter7 "$S"'
+check "a value that only starts with a field is masked" '! grep -q hunter8 "$S"'
+check "a pair in prose is masked" '! grep -q hunter9 "$S"'
 check "the local file keeps its values" 'cmp -s "$F" "$WORK/original.py"'
 
 echo "$fails problem(s)"
