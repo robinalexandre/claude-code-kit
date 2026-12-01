@@ -822,7 +822,7 @@ keep_awake() {
     (systemd-inhibit --what=idle:sleep --who=handoff --why="handoff run" \
       sh -c "while kill -0 $pid 2> /dev/null; do sleep 30; done" > /dev/null 2>&1 < /dev/null &)
   elif command -v powershell.exe > /dev/null 2>&1 && winpid=$(cat "/proc/$pid/winpid" 2> /dev/null); then
-    (powershell.exe -NoProfile -NonInteractive -Command "Add-Type -Name Power -Namespace Handoff -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'; [Handoff.Power]::SetThreadExecutionState(0x80000001) | Out-Null; Wait-Process -Id $winpid" > /dev/null 2>&1 < /dev/null &)
+    (powershell.exe -NoProfile -NonInteractive -Command "Add-Type -Name Power -Namespace Handoff -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'; [Handoff.Power]::SetThreadExecutionState(0x80000001L) | Out-Null; Wait-Process -Id $winpid" > /dev/null 2>&1 < /dev/null &)
   fi
   return 0
 }

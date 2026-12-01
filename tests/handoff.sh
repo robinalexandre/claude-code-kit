@@ -161,6 +161,11 @@ chmod +x "$T/awake/caffeinate"
 STUB=done PATH="$T/awake:$PATH" H run go
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/awake.log" ] && break; sleep 0.2; done
 check "a run keeps the computer awake until it ends" 'grep -qE "^-ims -w [0-9]+$" "$T/awake.log"'
+if command -v powershell.exe > /dev/null 2>&1; then
+  # The runner hides this call's output, so a call Windows PowerShell refuses would go unseen.
+  awake_call=$(grep -o "Add-Type -Name Power.*| Out-Null;" "$KIT/skills/handoff/handoff.sh" | sed 's/\\"/"/g')
+  check "the Windows power call runs" '[ "$(powershell.exe -NoProfile -NonInteractive -Command "$awake_call [Handoff.Power]::SetThreadExecutionState(0x80000000L)" 2>&1 | tr -d "\r")" = 2147483649 ]'
+fi
 check "a run that ends well is done" '[ "$(field go status)" = done ] && [ "$(field go run_by)" = laptop ]'
 check "it runs in a worktree, not in the clone" '[ "$(cat "$STUB_ARGS.pwd")" = "$(cd "$HOME/.claude/handoff-runs/go/work" && pwd)" ]'
 check "with the tools of its scope and no push for Claude" 'grep -q "Bash(git push:\*)" "$STUB_ARGS" && grep -qx dontAsk "$STUB_ARGS"'
