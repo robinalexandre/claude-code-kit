@@ -155,7 +155,12 @@ sed -i.bak 's/^from: desk/from: assistant/' "$CLAUDE_HANDOFFS_DIR/agent.md" && r
 check "a note an agent wrote never runs by itself" '! H due | grep -qx agent && ! H run agent 2> /dev/null'
 rm -f "$CLAUDE_HANDOFFS_DIR/agent.md"
 
-STUB=done H run go
+mkdir -p "$T/awake"
+printf '#!/bin/sh\necho "$@" > "%s/awake.log"\n' "$T" > "$T/awake/caffeinate"
+chmod +x "$T/awake/caffeinate"
+STUB=done PATH="$T/awake:$PATH" H run go
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/awake.log" ] && break; sleep 0.2; done
+check "a run keeps the computer awake until it ends" 'grep -qE "^-ims -w [0-9]+$" "$T/awake.log"'
 check "a run that ends well is done" '[ "$(field go status)" = done ] && [ "$(field go run_by)" = laptop ]'
 check "it runs in a worktree, not in the clone" '[ "$(cat "$STUB_ARGS.pwd")" = "$(cd "$HOME/.claude/handoff-runs/go/work" && pwd)" ]'
 check "with the tools of its scope and no push for Claude" 'grep -q "Bash(git push:\*)" "$STUB_ARGS" && grep -qx dontAsk "$STUB_ARGS"'

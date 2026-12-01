@@ -812,6 +812,21 @@ EOF
 # run_note ID: the run itself. It takes the note's lock, marks it running (synced, so the sender
 # sees it), runs Claude headless in the workspace with the note's scope, then writes the report,
 # the status and the commits into the note, pushes them when the scope allows it, and syncs.
+# keep_awake PID: holds off idle sleep until PID ends, where this computer has a way to
+# (caffeinate on macOS, systemd-inhibit on Linux, the power API on Windows); else nothing.
+keep_awake() {
+  local pid=$1 winpid
+  if command -v caffeinate > /dev/null 2>&1; then
+    (caffeinate -ims -w "$pid" > /dev/null 2>&1 < /dev/null &)
+  elif command -v systemd-inhibit > /dev/null 2>&1; then
+    (systemd-inhibit --what=idle:sleep --who=handoff --why="handoff run" \
+      sh -c "while kill -0 $pid 2> /dev/null; do sleep 30; done" > /dev/null 2>&1 < /dev/null &)
+  elif command -v powershell.exe > /dev/null 2>&1 && winpid=$(cat "/proc/$pid/winpid" 2> /dev/null); then
+    (powershell.exe -NoProfile -NonInteractive -Command "Add-Type -Name Power -Namespace Handoff -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'; [Handoff.Power]::SetThreadExecutionState(0x80000001) | Out-Null; Wait-Process -Id $winpid" > /dev/null 2>&1 < /dev/null &)
+  fi
+  return 0
+}
+
 run_note() {
   local id=${1:-} f snap scope repo branch session work prompt out rc st text log commits pushed="" br def ask="" n
   note_file "$id"
@@ -829,6 +844,8 @@ run_note() {
   echo $$ > "$RUNS/$id/lock/pid"
   LOCK="$RUNS/$id/lock"
   trap 'rm -rf "$LOCK"' EXIT
+  # Woken from sleep for this run, the computer would doze off halfway through it.
+  keep_awake $$
   case "$(field "$f" status)" in "" | queued) ;; *) exit 0 ;; esac
   n=$(attempt "$f")
   if ran "$id" "$n"; then
