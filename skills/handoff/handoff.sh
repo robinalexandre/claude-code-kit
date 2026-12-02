@@ -32,7 +32,20 @@ DONE="$DIR/done"
 DONE_DAYS=60
 RUNS=${HANDOFF_RUNS_DIR:-$HOME/.claude/handoff-runs}
 RUN_MIN=${HANDOFF_RUN_MIN:-60}
-CLAUDE_BIN=${HANDOFF_CLAUDE:-claude}
+
+# claude_bin: the Claude Code CLI. A run the sync or the system's scheduler starts gets a minimal PATH, without
+# the native installer's ~/.local/bin: then the usual install places are looked at too.
+claude_bin() {
+  if [ -n "${HANDOFF_CLAUDE:-}" ]; then echo "$HANDOFF_CLAUDE"; return; fi
+  command -v claude 2> /dev/null && return
+  local c
+  for c in "$HOME/.local/bin/claude" "$HOME/.local/bin/claude.exe" "$HOME/.claude/local/claude" \
+    "$HOME/.npm-global/bin/claude" "/opt/homebrew/bin/claude" "/usr/local/bin/claude" "${APPDATA:-/nonexistent}/npm/claude"; do
+    if [ -x "$c" ]; then echo "$c"; return; fi
+  done
+  echo claude
+}
+CLAUDE_BIN=$(claude_bin)
 RESULT_MAX=4000
 
 # sync_now: pushes what a run wrote (HANDOFF_SYNC replaces it in the tests).

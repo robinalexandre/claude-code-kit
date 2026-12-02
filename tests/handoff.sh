@@ -176,6 +176,14 @@ check "scope push pushes to the branch of the note" '[ "$(git -C "$T/remote/owne
 check "the clone itself is untouched" '[ "$(git -C "$HOME/dev/app" branch --show-current)" = main ] && [ ! -f "$HOME/dev/app/b.txt" ]'
 check "a done run is not due again" '! H due | grep -qx go'
 
+# Started by the sync or the scheduler, a run gets a PATH without the native installer's ~/.local/bin.
+mkdir -p "$HOME/.local/bin" && cp "$T/claude" "$HOME/.local/bin/claude"
+bare_path=$(printf '%s\n' "$PATH" | tr ':' '\n' | while read -r d; do [ -x "$d/claude" ] || printf '%s:' "$d"; done)
+run_note installed "Claude in ~/.local/bin" now edit
+STUB=done HANDOFF_CLAUDE= PATH="${bare_path%:}" H run installed
+check "a run finds claude in ~/.local/bin when PATH misses it" '[ "$(field installed status)" = done ]'
+rm -f "$CLAUDE_HANDOFFS_DIR/installed.md" "$HOME/.local/bin/claude"
+
 # The same attempt never runs twice on one computer, whatever the note says.
 sed -i.bak -e '/^status: /d' "$CLAUDE_HANDOFFS_DIR/go.md" && rm -f "$CLAUDE_HANDOFFS_DIR/go.md.bak"
 rm -f "$STUB_ARGS"
