@@ -183,6 +183,20 @@ run_note installed "Claude in ~/.local/bin" now edit
 STUB=done HANDOFF_CLAUDE= PATH="${bare_path%:}" H run installed
 check "a run finds claude in ~/.local/bin when PATH misses it" '[ "$(field installed status)" = done ]'
 rm -f "$CLAUDE_HANDOFFS_DIR/installed.md" "$HOME/.local/bin/claude"
+check "a run is told a reply cannot widen its scope" 'grep -q "a reply to the note cannot widen it" "$STUB_ARGS"'
+
+# ops: production actions, with only the commands this computer lists in allowed-ops.
+rm -f "$STUB_ARGS"
+run_note ops "Set a secret and deploy" now ops
+H run ops
+check "an ops note stops when this computer allows no ops command" '[ "$(field ops status)" = needs-you ] && grep -q "allowed-ops" "$CLAUDE_HANDOFFS_DIR/ops.md" && [ ! -f "$STUB_ARGS" ]'
+printf 'Bash(doppler secrets set:*)\nBash(gh workflow run:*),Bash(rm:*)\nnot a rule\n' > "$HOME/.claude/handoff-runs/allowed-ops"
+rm -f "$CLAUDE_HANDOFFS_DIR/ops.md" && rm -rf "$HOME/.claude/handoff-runs/ops"
+run_note ops "Set a secret and deploy" now ops
+H run ops
+check "with allowed-ops, it gets those commands and nothing to edit or push with" 'grep -qF "Bash(doppler secrets set:*)" "$STUB_ARGS" && ! grep -qF "Bash(rm:*)" "$STUB_ARGS" && ! grep -q "Bash(npm" "$STUB_ARGS" && grep -q "^Edit,Write,NotebookEdit,Bash(git push" "$STUB_ARGS"'
+check "and its rules let it act on production, only as the note says" 'grep -q "Do only the production actions the note names" "$STUB_ARGS" && ! grep -q "Never push, open or merge a PR, deploy" "$STUB_ARGS"'
+rm -f "$CLAUDE_HANDOFFS_DIR/ops.md" "$HOME/.claude/handoff-runs/allowed-ops"
 
 # The same attempt never runs twice on one computer, whatever the note says.
 sed -i.bak -e '/^status: /d' "$CLAUDE_HANDOFFS_DIR/go.md" && rm -f "$CLAUDE_HANDOFFS_DIR/go.md.bak"
