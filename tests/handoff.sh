@@ -281,6 +281,13 @@ app_note rev "Review PR 4"
 check "a signer that is not a computer does not run before it is trusted" '! H due | grep -qx rev && ! H run rev 2> /dev/null'
 H trust app "$app_fp" > /dev/null
 check "and runs once trusted, though the note comes from a phone" 'H due | grep -qx rev'
+cp "$CLAUDE_HANDOFFS_DIR/rev.md" "$T/rev.bak"
+sub rev '/^run: now$/a\
+status: needs-you
+'
+H reply rev "Go on." > /dev/null
+check "a reply from a computer keeps it running, signed by that computer" '[ "$(field rev signed_by)" = laptop ] && H due | grep -qx rev'
+mv "$T/rev.bak" "$CLAUDE_HANDOFFS_DIR/rev.md"
 sub rev 's/^pr: .*/pr: https:\/\/github.com\/owner\/other\/pull\/4/'
 check "the pr a signature covers cannot be changed" '! H due | grep -qx rev'
 app_note rev "Review PR 4"

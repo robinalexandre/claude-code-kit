@@ -532,14 +532,15 @@ index() {
 from_computer() { [ -n "$1" ] && [ "$1" != - ] && [ -f "$SYNC/machines/$1.json" ]; }
 
 # from_trusted FROM FILE: FROM is one of the user's computers, or FILE says it was signed by a
-# signer this computer trusts that is not a computer: the user's own app on a server (a note
-# written on the phone), whose key the user checked here like a computer's (handoff.sh trust).
+# signer this computer trusts: the user's own app on a server (a note written on the phone), whose
+# key the user checked here like a computer's (handoff.sh trust), or a computer that signed it again
+# with a reply (reply only re-signs a note that was already validly signed).
 # Its signature is still checked before anything runs.
 from_trusted() {
   local by
   from_computer "$1" && return 0
   by=$(field "$2" signed_by)
-  valid_name "$by" && [ ! -f "$SYNC/machines/$by.json" ] && [ -f "$TRUSTED" ] && grep -q "^$by " "$TRUSTED"
+  valid_name "$by" && [ -f "$TRUSTED" ] && grep -q "^$by " "$TRUSTED"
 }
 
 # mkdir_lock DIR: makes DIR unless it exists or another run is making it. A noclobber file decides
