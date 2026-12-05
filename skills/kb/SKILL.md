@@ -12,7 +12,30 @@ with a front matter and `[[links]]` to other notes. The `kb` command indexes the
 full text, local multilingual embeddings, and the link graph.
 
 The command: `$KB_BIN` if set, else `~/.claude/kb/venv/bin/kb` (`venv/Scripts/kb.exe` on
-Windows). Every command takes `--json`. Nothing here needs a network.
+Windows). Every command takes `--json`. Nothing here needs a network, unless a server is set
+(below).
+
+## A server, for a computer that cannot search by itself
+
+A computer that cannot run the semantic model (or has no index yet) can ask a server that has
+the whole base: a hub in front of `kb serve`, through `GET <url>/kb/search` and
+`GET <url>/kb/notes/<name>`. Its settings, in `~/.claude/kb/kb.env` (setup asks) or the
+environment:
+
+- `KB_REMOTE_URL`: the hub's base URL, `https://example.org/hub/v1`; https only
+  (`http://` for localhost alone).
+- `KB_REMOTE_TOKEN_FILE` (preferred, read at each use) or `KB_REMOTE_TOKEN`: an app token from
+  your hub (pair this computer as one of its devices).
+- `KB_REMOTE_SPACE`: `all` (default), `pro` or `perso`; `pro` on a work computer keeps the
+  personal notes off it. `--space` may narrow it, never widen it.
+- `KB_REMOTE_MODE`: `fallback` (default: only when the model cannot load here or the index here
+  is empty), `always`, or `off`. `KB_REMOTE_TIMEOUT`: seconds, 8 by default.
+
+A hit from the server ends with `from the server (<space>)` instead of a path, and has no
+trust: weigh it as you would an agent's note until `kb show <name>` (which also asks the
+server for a note this computer does not have) says who wrote it. When the server fails, `kb`
+says so on one stderr line and searches the text here instead. `--topic`, `--trust` and `--on`
+always search here.
 
 ## Find
 

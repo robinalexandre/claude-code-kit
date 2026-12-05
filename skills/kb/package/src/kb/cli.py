@@ -9,7 +9,8 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from kb.embed import get_embedder
+from kb import remote as remote_kb
+from kb.embed import ModelUnavailable, get_embedder
 from kb.extract import extract_day
 from kb.index import Index
 from kb.notes import load_notes
@@ -90,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mode.add_argument(
         "--hybrid", action="store_true", help="always add the semantic search to the text one"
+    )
+    p.add_argument(
+        "--space",
+        choices=remote_kb.SPACES,
+        help="the server's notes to ask for (default and widest: $KB_REMOTE_SPACE)",
     )
     p.set_defaults(func=cmd_search)
 
@@ -215,18 +221,81 @@ def cmd_index(args: argparse.Namespace) -> int:
     return 0
 
 
+def remote_settings() -> remote_kb.Remote | None:
+    try:
+        return remote_kb.from_env()
+    except ValueError as exc:
+        print(f"kb: {exc}; the server is not asked.", file=sys.stderr)
+        return None
+
+
+def search_server(
+    server: remote_kb.Remote, args: argparse.Namespace, query: str, mode: str
+) -> list[dict] | None:
+    """The server's hits, or None after saying on stderr why it gave none."""
+    try:
+        return server.search(query, args.limit, args.types, args.all, mode, args.space)
+    except remote_kb.RemoteError as exc:
+        print(f"kb: the server did not answer ({exc}); full-text search here.", file=sys.stderr)
+        return None
+
+
+def emit_server_hits(args: argparse.Namespace, hits: list[dict]) -> int:
+    lines = []
+    for hit in hits:
+        lines.append(f"{hit['name']}  [{hit['type']}]  {hit['title']}")
+        lines.append(f"    {hit['snippet']}")
+        where = ", ".join(x for x in (hit["space"], "expired" if hit["expired"] else "") if x)
+        lines.append(f"    from the server ({where})" if where else "    from the server")
+    emit(args, hits, "\n".join(lines) or "No match (from the server).")
+    return 0 if hits else 1
+
+
 def cmd_search(args: argparse.Namespace) -> int:
+    server = remote_settings()
+    if server and args.space and not server.allows(args.space):
+        print(
+            f"kb: --space {args.space} asks more than KB_REMOTE_SPACE={server.space} allows.",
+            file=sys.stderr,
+        )
+        return 2
+    # The server has no topic, trust or date filter: with one, the search stays here.
+    if args.topic or args.trust or args.on:
+        server = None
     index = open_index(args)
+    query = " ".join(args.query)
+    mode = "text" if args.text else "hybrid" if args.hybrid else "auto"
+    local_empty = index.conn.execute("SELECT 1 FROM notes LIMIT 1").fetchone() is None
+    if server and server.wanted(local_empty, mode, args.embed):
+        hits = search_server(server, args, query, mode)
+        if hits is not None:
+            return emit_server_hits(args, hits)
+        server, mode = None, "text"
     valid_on = None if args.all else (args.on or date.today())
-    hits = index.search(
-        " ".join(args.query),
-        limit=args.limit,
-        types=args.types,
-        topic=args.topic,
-        valid_on=valid_on,
-        trust=args.trust,
-        mode="text" if args.text else "hybrid" if args.hybrid else "auto",
-    )
+
+    def local(mode: str) -> list:
+        return index.search(
+            query,
+            limit=args.limit,
+            types=args.types,
+            topic=args.topic,
+            valid_on=valid_on,
+            trust=args.trust,
+            mode=mode,
+        )
+
+    try:
+        hits = local(mode)
+    except ModelUnavailable as exc:
+        if server:
+            remote_hits = search_server(server, args, query, mode)
+            if remote_hits is not None:
+                return emit_server_hits(args, remote_hits)
+        else:
+            print(
+                f"kb: the semantic model did not load ({exc}); full-text search.", file=sys.stderr
+            )
+        hits = local("text")
     lines = []
     for hit in hits:
         tag = f"{hit.type}" + (f", {hit.trust}" if hit.trust != "agent" else "")
@@ -278,11 +347,52 @@ def cmd_related(args: argparse.Namespace) -> int:
 BRIEF_CHARS = 600
 
 
+def show_server_note(note: dict, brief: bool) -> None:
+    def field(key: str) -> str:
+        value = note.get(key)
+        return " ".join(value.split()) if isinstance(value, str) else ""
+
+    name, title = field("id"), field("title")
+    kind, trust = field("type") or "fact", field("trust") or "agent"
+    topics = [t for t in note.get("topics") or [] if isinstance(t, str)]
+    if brief:
+        body = " ".join(note["body"].split())
+        if len(body) > BRIEF_CHARS:
+            body = body[:BRIEF_CHARS].rstrip() + " […]"
+        print(f"# {name}  [{kind}, {trust}]  {title}  (from the server)")
+        if topics:
+            print(f"topics: {', '.join(topics)}")
+        print(body)
+        print()
+        return
+    lines = ["(from the server)", "---", f"name: {name}", f"title: {title}", f"type: {kind}"]
+    lines.append(f"trust: {trust}")
+    for key in ("source", "created", "valid_from", "valid_until", "space"):
+        if field(key):
+            lines.append(f"{key}: {field(key)}")
+    if topics:
+        lines.append(f"topics: [{', '.join(topics)}]")
+    lines += ["---", "", note["body"].rstrip()]
+    if note.get("truncated") is True:
+        lines.append("[…]")
+    print("\n".join(lines))
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     index = open_index(args, with_embedder=False)
+    server = remote_settings()
     missing = 0
     for name in args.name:
         row = index.get(name)
+        if row is None and server:
+            try:
+                note = server.note(name)
+            except remote_kb.RemoteError as exc:
+                print(f"kb: the server did not answer ({exc}).", file=sys.stderr)
+                note = None
+            if note is not None:
+                show_server_note(note, args.brief)
+                continue
         if row is None:
             print(f"Unknown note: {name}")
             missing += 1
