@@ -91,10 +91,38 @@ if ask kb.curate "Curate your Claude Code transcripts into notes every morning (
   model=$(reply kb.curateModel "Claude model for the curation (sonnet, haiku, opus):" "${model:-sonnet}")
 fi
 
+# A server with the whole index (a hub in front of kb serve) for a computer that cannot run the
+# semantic model; the token is read hidden and kept in its own file, never with the answers.
+remote_url=$(reply kb.remote "A server to search when this computer cannot (your hub's base URL, https://…/hub/v1; empty: none):" "$(setting KB_REMOTE_URL)")
+remote_space=$(setting KB_REMOTE_SPACE)
+remote_mode=$(setting KB_REMOTE_MODE)
+remote_token_file=$(setting KB_REMOTE_TOKEN_FILE)
+remote_token=""
+# Settings with no question, kept as they were: a token written in kb.env by hand, a timeout.
+remote_kept=""
+for kept in KB_REMOTE_TOKEN KB_REMOTE_TIMEOUT; do
+  value=$(setting "$kept")
+  if [ -n "$value" ]; then remote_kept="$remote_kept$kept=$value"$'\n'; fi
+done
+if [ -n "$remote_url" ]; then
+  remote_space=$(reply kb.remoteSpace "Notes it may send here: all, pro or perso (pro keeps personal notes off a work computer):" "${remote_space:-all}")
+  remote_mode=$(reply kb.remoteMode "When to ask it: fallback (only when the model or the index is missing here), always or off:" "${remote_mode:-fallback}")
+  remote_token_file=${remote_token_file:-$STATE/remote-token}
+  if kit_tty && [ -z "${KIT_INSTALL_ANSWERS:-}" ]; then
+    read -rs -p "App token from your hub (kept in $remote_token_file, this computer only; empty: keep the one there): " remote_token < /dev/tty || remote_token=""
+    echo >&2
+  fi
+fi
+
 echo "  Installing kb in ${VENV}…"
 install "$extra"
 mkdir -p "$notes"
 umask 077
+if [ -n "$remote_token" ]; then
+  mkdir -p "$(dirname "$remote_token_file")"
+  printf '%s\n' "$remote_token" > "$remote_token_file"
+  chmod 600 "$remote_token_file" 2> /dev/null || true
+fi
 {
   printf 'KB_NOTES=%s\n' "$notes"
   printf 'KB_EMBED=%s\n' "$embed"
@@ -102,6 +130,13 @@ umask 077
   [ -n "$model" ] && printf 'KB_CURATE_MODEL=%s\n' "$model"
   [ -n "$engine" ] && printf 'KB_CURATE_ENGINE=%s\n' "$engine"
   [ -n "$key" ] && printf 'KB_ANTHROPIC_API_KEY=%s\n' "$key"
+  if [ -n "$remote_url" ]; then
+    printf 'KB_REMOTE_URL=%s\n' "$remote_url"
+    printf 'KB_REMOTE_SPACE=%s\n' "${remote_space:-all}"
+    printf 'KB_REMOTE_MODE=%s\n' "${remote_mode:-fallback}"
+    printf 'KB_REMOTE_TOKEN_FILE=%s\n' "$remote_token_file"
+    printf '%s' "$remote_kept"
+  fi
 } > "$ENVFILE"
 chmod 600 "$ENVFILE" 2> /dev/null || true
 echo "  Indexing ${notes}…"

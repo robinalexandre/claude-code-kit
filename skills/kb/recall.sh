@@ -37,12 +37,13 @@ ROOT="${CLAUDE_DEV_ROOT:-$HOME/dev}"
 
 # Lines "name [type, trust]: title · path" for the hits, minus the notes of this repo's own
 # memory. A note the morning curator wrote from transcripts says so: its trust is the
-# model's reading of a session, not the user's word.
+# model's reading of a session, not the user's word. A hit from the server (KB_REMOTE_URL)
+# has no path here and says where it came from instead.
 format() {
   local own=$1
   jq -r --arg own "$own" '
-    .[] | select($own == "" or (.path | ascii_downcase | contains($own) | not))
-    | "- \(.name) [\(.type)\(if .trust != "agent" then ", " + .trust else "" end)\(if (.source // "" | startswith("curator")) then ", by the curator" else "" end)]: \(.title) · \(.path)"' 2>/dev/null
+    .[] | select($own == "" or (.path // "" | ascii_downcase | contains($own) | not))
+    | "- \(.name) [\(.type)\(if (.trust // "agent") != "agent" then ", " + .trust else "" end)\(if (.source // "" | startswith("curator")) then ", by the curator" else "" end)]: \(.title)\(if .remote then " · from the server" else " · \(.path)" end)"' 2>/dev/null
 }
 
 rule() {
@@ -65,11 +66,11 @@ repo_notes() {
   [ -n "$name" ] || return
   own="/$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')/"
   words=$(printf '%s' "$name" | tr '._@-' '    ')
-  lines=$("$KB" --json search --text -n 15 "$words" 2>/dev/null | format "$own" | head -5)
+  lines=$(KB_REMOTE_TIMEOUT=2 "$KB" --json search --text -n 15 "$words" 2>/dev/null | format "$own" | head -5)
   branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)
   case "$branch" in ""|main|master|HEAD|develop) ;; *)
     words=$(printf '%s' "${branch#*/}" | tr '/_.-' '    ')
-    more=$("$KB" --json search --text -n 10 "$words" 2>/dev/null | format "$own" | head -3)
+    more=$(KB_REMOTE_TIMEOUT=2 "$KB" --json search --text -n 10 "$words" 2>/dev/null | format "$own" | head -3)
     lines=$(printf '%s\n%s\n' "$lines" "$more")
     ;;
   esac
@@ -82,11 +83,13 @@ repo_notes() {
 # One watchdog process ends a search past its budget: polling with sleep 0.2 started a process
 # every tick, and each costs a few hundred milliseconds on a slow Windows computer.
 prompt_hits() {
-  local out pid watchdog
+  local out pid watchdog budget=${KB_RECALL_BUDGET:-4} server_wait=2
+  # A server too slow must leave time for the full-text search here, within the budget.
+  case "$budget" in "" | *[!0-9]*) ;; *) server_wait=$((budget > 3 ? budget - 2 : 1)) ;; esac
   out=$(mktemp 2>/dev/null) || return
-  "$KB" --json search --hybrid -n 3 "$1" >"$out" 2>/dev/null </dev/null &
+  KB_REMOTE_TIMEOUT=$server_wait "$KB" --json search --hybrid -n 3 "$1" >"$out" 2>/dev/null </dev/null &
   pid=$!
-  (sleep "${KB_RECALL_BUDGET:-4}" && kill "$pid") >/dev/null 2>&1 </dev/null &
+  (sleep "$budget" && kill "$pid") >/dev/null 2>&1 </dev/null &
   watchdog=$!
   if wait "$pid" 2>/dev/null; then
     cat "$out"

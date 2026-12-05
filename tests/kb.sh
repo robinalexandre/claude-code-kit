@@ -78,6 +78,13 @@ printf '#!/bin/sh\nexec sleep 30\n' > "$T/slow-kb" && chmod +x "$T/slow-kb"
 began=$(date +%s)
 out=$(echo '{"prompt":"who is the accounting firm we use for the books"}' | KB_BIN="$T/slow-kb" KB_RECALL_BUDGET=1 bash "$KIT/skills/kb/recall.sh" prompt)
 check "recall prompt: a search past its budget is dropped" '[ -z "$out" ] && [ $(( $(date +%s) - began )) -lt 6 ]'
+cat > "$T/server-kb" << 'EOF'
+#!/bin/sh
+printf '[{"name":"deploy-window","title":"waits %ss","type":"decision","trust":null,"path":null,"remote":true}]\n' "$KB_REMOTE_TIMEOUT"
+EOF
+chmod +x "$T/server-kb"
+out=$(echo '{"prompt":"when do we deploy the shop to production"}' | KB_BIN="$T/server-kb" bash "$KIT/skills/kb/recall.sh" prompt)
+check "recall prompt: a server hit says so, and leaves time for the search here" '[[ "$out" == *"- deploy-window [decision]: waits 2s · from the server"* ]]'
 out=$(echo '{"prompt":"nothing matches here"}' | KB_BIN=/nowhere/kb bash "$KIT/skills/kb/recall.sh" prompt)
 check "recall: silent when kb is not installed" '[ -z "$out" ]'
 

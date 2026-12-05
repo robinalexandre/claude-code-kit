@@ -197,6 +197,32 @@ and `KB_PULL_SECONDS` in its environment, a volume on `/data`, port 8800 on an i
 network. The [intelligent-home-agent](https://github.com/robinalexandre/intelligent-home-agent)
 runs it that way as its `kb` service.
 
+### Asking a server from another computer
+
+A computer that cannot run the semantic model (no `fastembed`, a download it may not make)
+can send its searches to a server that holds the whole index: a hub that serves `kb serve`
+behind its own app tokens, with `GET <url>/kb/search?q=&limit=&space=&type=&expired=&mode=`
+and `GET <url>/kb/notes/<name>`. Settings, in the environment or `~/.claude/kb/kb.env`:
+
+| Setting | Meaning |
+|---|---|
+| `KB_REMOTE_URL` | The hub's base URL, `https://example.org/hub/v1`. https only; `http://` for localhost alone |
+| `KB_REMOTE_TOKEN_FILE` | A file holding an app token from your hub (pair the computer as one of its devices), read at each use. Preferred |
+| `KB_REMOTE_TOKEN` | The token itself, when there is no file |
+| `KB_REMOTE_SPACE` | `all` (default), `pro` or `perso`: the only notes asked for and kept. `kb search --space` may narrow it, never widen it |
+| `KB_REMOTE_MODE` | `fallback` (default): only when the model cannot load here or the index here is empty. `always`, or `off` |
+| `KB_REMOTE_TIMEOUT` | Seconds to wait for the server, 8 by default; the recall hook sets its own, within its budget |
+
+`kb search` sends the query (one line, 200 characters at most), the limit (30 at most), the
+types, `--all` as `expired=1`, the mode and the space; nothing else, and the token only as a
+header, never to a redirect (none is followed). Its hits end with `from the server (<space>)`
+in place of a path, and carry `"remote": true` in `--json`. `--topic`, `--trust` and `--on`
+have no counterpart there: with them the search stays local. On any error (network,
+timeout, 401, 5xx, an answer it cannot read) `kb` says so in one line on stderr and runs the
+full-text search here instead. `kb show <name>` asks the server for a note the index here does
+not have, and prints it only when its space is the one set. It uses Python's standard HTTP
+client, no new dependency: `HTTPS_PROXY` (and Windows' own proxy setting) applies.
+
 ## Tests
 
 ```sh

@@ -53,6 +53,10 @@ class FastEmbedder:
         return [_normalize(v.tolist()) for v in self._model.embed(texts, batch_size=32)]
 
 
+class ModelUnavailable(RuntimeError):
+    """The semantic model cannot load here: fastembed missing, download refused…"""
+
+
 class LazyEmbedder:
     """Loads the model on first use: a text-only search never pays for it."""
 
@@ -63,7 +67,11 @@ class LazyEmbedder:
 
     def _load(self) -> FastEmbedder:
         if self._inner is None:
-            self._inner = FastEmbedder(self.name, self._cache_dir)
+            try:
+                self._inner = FastEmbedder(self.name, self._cache_dir)
+            except Exception as exc:
+                reason = (str(exc).splitlines() or [""])[0][:160]
+                raise ModelUnavailable(f"{type(exc).__name__}: {reason}") from exc
         return self._inner
 
     @property
