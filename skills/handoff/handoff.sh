@@ -32,6 +32,8 @@ DONE="$DIR/done"
 DONE_DAYS=60
 RUNS=${HANDOFF_RUNS_DIR:-$HOME/.claude/handoff-runs}
 RUN_MIN=${HANDOFF_RUN_MIN:-60}
+# Worktrees live outside ~/.claude: a headless run is refused Edit and Write anywhere under it.
+WORKS=${HANDOFF_WORK_DIR:-$HOME/.handoff-work}
 
 # claude_bin: the Claude Code CLI. A run the sync or the system's scheduler starts gets a minimal PATH, without
 # the native installer's ~/.local/bin: then the usual install places are looked at too.
@@ -597,7 +599,7 @@ interrupted() {
     rm -rf "$RUNS/$id/lock"
     set_field "$f" status failed
     set_field "$f" ended "$NOW"
-    add_section "$f" "Run on $MACHINE, $NOW · failed" "Interrupted: the run stopped before it ended (the computer slept or restarted). Its work so far is in the worktree $RUNS/$id/work. Reply to run it again."
+    add_section "$f" "Run on $MACHINE, $NOW · failed" "Interrupted: the run stopped before it ended (the computer slept or restarted). Its work so far is in the worktree $WORKS/$id. Reply to run it again."
     CHANGED=1
   done < <(index)
 }
@@ -670,12 +672,12 @@ local_repo() {
 # workspace ID REPO BRANCH: prints the folder the run works in. A repo gets a worktree of its own,
 # detached at origin/BRANCH (or the default branch), kept for a later reply; no repo, an empty folder.
 workspace() {
-  local id=$1 repo=$2 branch=$3 work="$RUNS/$1/work" src url
+  local id=$1 repo=$2 branch=$3 work="$WORKS/$1" src url
   if [ -d "$work" ]; then
     printf '%s\n' "$work"
     return 0
   fi
-  mkdir -p "$RUNS/$id"
+  mkdir -p "$RUNS/$id" "$WORKS"
   if [ -z "$repo" ] || [ "$repo" = none ]; then
     mkdir -p "$work" && printf '%s\n' "$work"
     return 0

@@ -167,7 +167,8 @@ if command -v powershell.exe > /dev/null 2>&1; then
   check "the Windows power call runs" '[ "$(powershell.exe -NoProfile -NonInteractive -Command "$awake_call [Handoff.Power]::SetThreadExecutionState(0x80000000L)" 2>&1 | tr -d "\r")" = 2147483649 ]'
 fi
 check "a run that ends well is done" '[ "$(field go status)" = done ] && [ "$(field go run_by)" = laptop ]'
-check "it runs in a worktree, not in the clone" '[ "$(cat "$STUB_ARGS.pwd")" = "$(cd "$HOME/.claude/handoff-runs/go/work" && pwd)" ]'
+check "it runs in a worktree, not in the clone" '[ "$(cat "$STUB_ARGS.pwd")" = "$(cd "$HOME/.handoff-work/go" && pwd)" ]'
+check "and that worktree is outside ~/.claude, where a headless run cannot write" 'case "$(cat "$STUB_ARGS.pwd")" in */.claude/*) false ;; esac'
 check "with the tools of its scope and no push for Claude" 'grep -q "Bash(git push:\*)" "$STUB_ARGS" && grep -qx dontAsk "$STUB_ARGS"'
 check "an edit run gets listed commands, not all of Bash" '! grep -qE "(^|,)Bash(,|$)" "$STUB_ARGS" && grep -q "Bash(git commit:\*)" "$STUB_ARGS"'
 check "plus those allowed on this computer only" 'grep -qF "Bash(bash tests/:*)" "$STUB_ARGS" && ! grep -qF "Bash(x)" "$STUB_ARGS"'
@@ -297,7 +298,7 @@ STUB=review STUB_RESULT='Two problems.
 ```
 STATUS: done' H run rev
 check "a review run gets read tools and the PR's, never Edit, gh api nor git fetch" 'grep -q "Bash(gh pr diff:\*)" "$STUB_ARGS" && ! grep -q "Edit" "$STUB_ARGS" && ! grep -q "gh api" "$STUB_ARGS" && ! grep -q "git fetch" "$STUB_ARGS"'
-check "the runner fetched the PR's code for it" '[ "$(git -C "$HOME/.claude/handoff-runs/rev/work" rev-parse origin/pr-review)" = "$(git -C "$T/remote/owner/app.git" rev-parse feat/x)" ]'
+check "the runner fetched the PR's code for it" '[ "$(git -C "$HOME/.handoff-work/rev" rev-parse origin/pr-review)" = "$(git -C "$T/remote/owner/app.git" rev-parse feat/x)" ]'
 check "and is told how to give its review" 'grep -q "One comment per problem, at its exact line" "$STUB_ARGS" && grep -q "pull/4" "$STUB_ARGS"'
 check "the runner posts one comment per problem on its line and requests changes" '[ "$(field rev status)" = done ] && grep -q "repos/owner/app/pulls/4/reviews" "$GH_LOG.args" &&
   [ "$(jq -sr ".[-1] | [.event, (.comments | length), .comments[0].path, .comments[0].line, .comments[0].side, .body] | join(\" \")" "$GH_LOG")" = "REQUEST_CHANGES 2 a.txt 1 RIGHT Two blockers." ]'
