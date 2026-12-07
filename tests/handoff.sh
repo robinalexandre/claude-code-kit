@@ -115,8 +115,9 @@ check "and never its private key" '! grep -rq "PRIVATE KEY" "$HOME/.claude-sync"
 run_note go "Add b" now push
 check "a note from a computer not trusted yet does not run" '! H due | grep -qx go && ! H run go 2> /dev/null && grep -q "^Handoff not run: Add b" "$T/notified"'
 check "trust refuses a fingerprint that does not match" '! H trust desk SHA256:wrong 2> /dev/null && H trust | grep -q "^desk	.*	not trusted$"'
-H trust desk "$desk_fp" > /dev/null
+H trust desk "$desk_fp" --computer > /dev/null
 check "trust with the fingerprint read on that computer" 'H trust | grep -q "^desk	$desk_fp	trusted$"'
+check "as one of the user's computers, kept on this computer only" 'grep -qx "desk computer" "$HOME/.claude/handoff-runs/trusted-kinds" && ! grep -rq "desk computer" "$HOME/.claude-sync"'
 unsigned_note bare "Unsigned" now edit
 check "an unsigned note does not run" '! H due | grep -qx bare && ! H run bare 2> /dev/null'
 run_note changed "Changed after" now read
@@ -282,6 +283,50 @@ app_note rev "Review PR 4"
 check "a signer that is not a computer does not run before it is trusted" '! H due | grep -qx rev && ! H run rev 2> /dev/null'
 H trust app "$app_fp" > /dev/null
 check "and runs once trusted, though the note comes from a phone" 'H due | grep -qx rev'
+check "a signer trusted without --computer is an app" 'grep -qx "app app" "$HOME/.claude/handoff-runs/trusted-kinds"'
+# url_note ID REPO [PR] [SCOPE]: a note from the app signer working in REPO (none: no repo line).
+url_note() {
+  { printf -- '---\ntitle: Repo as a URL\nfrom: iphone\ndate: 2026-01-02 10:00\n'
+    [ "$2" = none ] || printf 'repo: %s\n' "$2"
+    printf 'branch: feat/x\nfor: laptop\nrun: now\nscope: %s\n' "${4:-read}"
+    [ -z "${3:-}" ] || printf 'pr: %s\n' "$3"
+    printf -- '---\n\n## Next steps\nRead it.\n'; } > "$CLAUDE_HANDOFFS_DIR/$1.md"
+  A sign "$1" > /dev/null
+}
+# Both URLs lead to the local clone: a run that took them would start without any network.
+for url in "file://$T/remote/owner/app.git" "x@$T/remote/owner/app.git"; do
+  url_note byurl "$url"
+  rm -f "$STUB_ARGS"
+  H run byurl
+  check "a signer that is not a computer never works in a repo given as a URL ($url)" '[ "$(field byurl status)" = failed ] && grep -q "works in a repo given as a URL" "$CLAUDE_HANDOFFS_DIR/byurl.md" && [ ! -f "$STUB_ARGS" ]'
+  rm -f "$CLAUDE_HANDOFFS_DIR/byurl.md" && rm -rf "$HOME/.claude/handoff-runs/byurl"
+done
+# The sync repo is no proof: a machines/app.json there does not make the app a computer.
+echo '{}' > "$HOME/.claude-sync/machines/app.json"
+url_note spoof "file://$T/remote/owner/app.git"
+rm -f "$STUB_ARGS"
+H run spoof
+check "a machines/<signer>.json in the sync repo does not make an app a computer" '[ "$(field spoof status)" = failed ] && [ ! -f "$STUB_ARGS" ]'
+rm -f "$HOME/.claude-sync/machines/app.json" "$CLAUDE_HANDOFFS_DIR/spoof.md"
+# A review note naming no repo takes the one of its Azure DevOps PR: from the app, only from a
+# clone already here, and only on Azure DevOps' own hosts.
+url_note adopr none "https://dev.azure.com/org/proj/_git/app/pullrequest/7" review
+rm -f "$STUB_ARGS"
+H run adopr
+check "an app's Azure DevOps review is never cloned" '[ "$(field adopr status)" = failed ] && grep -q "no clone of https://dev.azure.com/org/proj/_git/app" "$CLAUDE_HANDOFFS_DIR/adopr.md" && [ ! -f "$STUB_ARGS" ] && [ ! -d "$HOME/.claude/handoff-runs/clones" ]'
+url_note evilpr none "https://evil.example.com/x/_git/app/pullrequest/7" review
+H run evilpr
+check "nor one whose PR is on another host" '[ "$(field evilpr status)" = failed ] && grep -q "works in a repo given as a URL (https://evil.example.com" "$CLAUDE_HANDOFFS_DIR/evilpr.md" && [ ! -f "$STUB_ARGS" ]'
+rm -f "$CLAUDE_HANDOFFS_DIR/adopr.md" "$CLAUDE_HANDOFFS_DIR/evilpr.md"
+run_note deskurl "Repo as a URL, from a computer" now read "file://$T/remote/owner/app.git"
+STUB=done H run deskurl
+check "a computer's note still works in a repo given as a URL" '[ "$(field deskurl status)" = done ] && [ -f "$STUB_ARGS" ]'
+rm -f "$CLAUDE_HANDOFFS_DIR/deskurl.md"
+# Pins made before kinds were kept: sorted once, by the machines/ of that moment.
+mkdir -p "$T/mig"
+cp "$HOME/.claude/handoff-runs/trusted" "$T/mig/trusted"
+HANDOFF_RUNS_DIR="$T/mig" H trust app "$app_fp" > /dev/null
+check "older pins become computers once when machines/ names them, apps otherwise" 'grep -qx "desk computer" "$T/mig/trusted-kinds" && grep -qx "laptop computer" "$T/mig/trusted-kinds" && grep -qx "app app" "$T/mig/trusted-kinds"'
 cp "$CLAUDE_HANDOFFS_DIR/rev.md" "$T/rev.bak"
 sub rev '/^run: now$/a\
 status: needs-you
