@@ -20,9 +20,10 @@
 #   handoff.sh run ID          runs a note for this computer now, in a worktree, with no one watching
 #   handoff.sh sign ID         signs a note with this computer's key, so the computer it is for runs it
 #   handoff.sh key             this computer's name and key fingerprint (the key is made the first time)
-#   handoff.sh trust [MACHINE FINGERPRINT]
+#   handoff.sh trust [MACHINE FINGERPRINT [--computer | --app]]
 #                              lists the computers' published keys and whether this one trusts them;
-#                              with MACHINE and the fingerprint read on it, trusts its key
+#                              with MACHINE and the fingerprint read on it, trusts its key, as one of
+#                              the user's computers with --computer, else as an app (the default)
 # A note moved to done/ gets a `closed:` line; done/ keeps a note DONE_DAYS days.
 set -u
 SK=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,6 +74,7 @@ machine() {
 MACHINE=$(machine)
 KEY="$RUNS/key-$MACHINE"
 TRUSTED="$RUNS/trusted"
+KINDS="$RUNS/trusted-kinds"
 SIG_NS=handoff
 NOW=${HANDOFF_NOW:-$(date '+%Y-%m-%d %H:%M')}
 ROOT=$(dirname "$DIR")
@@ -373,6 +375,42 @@ pin() {
   { [ -f "$TRUSTED" ] && awk -v m="$1" '$1 != m' "$TRUSTED"; printf '%s\n' "$line"; } > "$TRUSTED.tmp" && mv "$TRUSTED.tmp" "$TRUSTED"
 }
 
+# What each trusted signer is, kept on this computer only ($KINDS, "<name> computer|app" a line):
+# one of the user's computers, or an app (their app on a server). Never read from the sync repo,
+# which anything with access to it can change.
+# migrate_kinds: once, for pins made before kinds were kept: this computer and the names with a
+# machines/<name>.json are computers, the others apps.
+migrate_kinds() {
+  local name
+  [ -f "$KINDS" ] && return 0
+  mkdir -p "$RUNS"
+  : > "$KINDS.tmp"
+  if [ -f "$TRUSTED" ]; then
+    while read -r name _; do
+      valid_name "$name" || continue
+      if [ "$name" = "$MACHINE" ] || [ -f "$SYNC/machines/$name.json" ]; then
+        printf '%s computer\n' "$name" >> "$KINDS.tmp"
+      else
+        printf '%s app\n' "$name" >> "$KINDS.tmp"
+      fi
+    done < "$TRUSTED"
+  fi
+  mv "$KINDS.tmp" "$KINDS"
+}
+
+# set_kind NAME computer|app
+set_kind() {
+  migrate_kinds
+  { awk -v m="$1" '$1 != m' "$KINDS"; printf '%s %s\n' "$1" "$2"; } > "$KINDS.tmp" && mv "$KINDS.tmp" "$KINDS"
+}
+
+# computer_signer NAME: whether NAME was trusted here as one of the user's computers.
+computer_signer() {
+  valid_name "$1" || return 1
+  migrate_kinds
+  awk -v m="$1" '$1 == m && $2 == "computer" { found = 1 } END { exit !found }' "$KINDS"
+}
+
 # ensure_key: this computer's key, made the first time, its public half published in machines/.
 ensure_key() {
   command -v ssh-keygen > /dev/null 2>&1 || {
@@ -390,6 +428,7 @@ ensure_key() {
   fi
   cmp -s "$KEY.pub" "$SYNC/machines/$MACHINE.pub" || cp "$KEY.pub" "$SYNC/machines/$MACHINE.pub"
   pin "$MACHINE" "$KEY.pub"
+  computer_signer "$MACHINE" || set_kind "$MACHINE" computer
 }
 
 # signed_body FILE: the body without the runner's own reports (## Run on <computer>, <date>…),
@@ -438,10 +477,20 @@ signed() {
   return $rc
 }
 
-# trust [MACHINE FINGERPRINT]: the published keys and whether this computer trusts them; with
-# MACHINE, trusts its key when FINGERPRINT, read on that computer (handoff.sh key), matches.
+# trust [MACHINE FINGERPRINT [--computer | --app]]: the published keys and whether this computer
+# trusts them; with MACHINE, trusts its key when FINGERPRINT, read on that computer (handoff.sh
+# key), matches, as one of the user's computers with --computer, else as an app.
 trust() {
-  local m f fp
+  local m f fp kind=app a
+  local -a args=()
+  for a in "$@"; do
+    case "$a" in
+      --computer) kind=computer ;;
+      --app) kind=app ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
   if [ $# -eq 0 ]; then
     for f in "$SYNC"/machines/*.pub; do
       [ -f "$f" ] || continue
@@ -468,8 +517,9 @@ trust() {
     exit 1
   }
   pin "$m" "$f"
+  set_kind "$m" "$kind"
   rm -f "$f"
-  echo "trusted: $m $fp"
+  echo "trusted: $m $fp ($kind)"
 }
 
 # refused ID: tells the user, once per attempt, that a note for this computer did not run.
@@ -669,8 +719,9 @@ local_repo() {
   return 1
 }
 
-# workspace ID REPO BRANCH: prints the folder the run works in. A repo gets a worktree of its own,
-# detached at origin/BRANCH (or the default branch), kept for a later reply; no repo, an empty folder.
+# workspace ID REPO BRANCH [LOCAL_ONLY]: prints the folder the run works in. A repo gets a worktree
+# of its own, detached at origin/BRANCH (or the default branch), kept for a later reply; no repo, an
+# empty folder. With LOCAL_ONLY, only from a clone already under the dev folder, never cloned.
 workspace() {
   local id=$1 repo=$2 branch=$3 work="$WORKS/$1" src url
   if [ -d "$work" ]; then
@@ -688,6 +739,10 @@ workspace() {
     ;;
   esac
   if ! src=$(local_repo "$repo"); then
+    [ -z "${4:-}" ] || {
+      echo "no clone of $repo under the dev folder: a note this computer does not trust as one of your computers never clones a repo given as a URL" >&2
+      return 1
+    }
     src="$RUNS/clones/$(printf '%s' "$repo" | tr '/:@' '___')"
     case "$repo" in *://* | *@*) url=$repo ;; *) url="https://github.com/$repo.git" ;; esac
     [ -d "$src/.git" ] || git clone -q -- "$url" "$src" > /dev/null 2>&1 || {
@@ -862,7 +917,7 @@ keep_awake() {
 }
 
 run_note() {
-  local id=${1:-} f snap scope repo branch session work prompt out rc st text log commits pushed="" br def ask="" n
+  local id=${1:-} f snap scope repo branch session work prompt out rc st text log commits pushed="" br def ask="" n by local_only
   note_file "$id"
   f="$DIR/$id.md"
   [ "$(field "$f" for)" = "$MACHINE" ] || {
@@ -898,20 +953,27 @@ run_note() {
   case "$scope" in read | review | edit | push | ops) ;; *) scope=edit ;; esac
   repo=$(field "$snap" repo)
   branch=$(field "$snap" branch)
-  # Only one of the user's computers may name a clone URL: from another signer (their app on a
-  # server) a repo is GitHub's owner/name, so such a note never makes this computer fetch from a
-  # host it chose.
-  case "$repo" in *://* | *@*)
-    if ! from_computer "$(field "$snap" signed_by)"; then
-      finish "$f" failed "Not run: this note names its repo as a URL ($repo) and was signed by $(field "$snap" signed_by), which is not one of your computers. Only a computer's note may name a clone URL; from any other signer the repo is GitHub's owner/name. Give it the repo as owner/name and launch it again."
-      return 0
-    fi
-    ;;
-  esac
+  local_only=""
   # An Azure DevOps PR names its repo in its URL: the clone found under the dev folder, by its origin.
   if [ "$scope" = review ] && [ -z "$repo" ] && [[ "$(field "$snap" pr)" =~ ^(https://[^/]+/.+/_git/[^/]+)/pullrequest/[0-9]+$ ]]; then
     repo=${BASH_REMATCH[1]}
   fi
+  # Only a signer trusted here as one of the user's computers may name a clone URL. From any other
+  # signer (their app on a server) a repo is GitHub's owner/name, and the one an Azure DevOps PR
+  # names is used only from a clone already on this computer, never cloned: such a note never
+  # makes this computer fetch from a host it chose.
+  by=$(field "$snap" signed_by)
+  case "$repo" in *://* | *@*)
+    if ! computer_signer "$by"; then
+      if [ -z "$(field "$snap" repo)" ] && [[ "$repo" =~ ^https://(dev\.azure\.com/[A-Za-z0-9._-]+|[A-Za-z0-9._-]+\.visualstudio\.com)/[A-Za-z0-9._%-]+/_git/[A-Za-z0-9._%-]+$ ]]; then
+        local_only=1
+      else
+        finish "$f" failed "Not run: this note works in a repo given as a URL ($repo) and was signed by $by, which this computer does not trust as one of your computers (handoff.sh trust $by <fingerprint> --computer). From any other signer the repo is GitHub's owner/name, or an Azure DevOps pull request whose repo is already cloned here. Give it the repo as owner/name and launch it again."
+        return 0
+      fi
+    fi
+    ;;
+  esac
   if [ "$scope" = ops ] && [ -z "$(ops_bash)" ]; then
     finish "$f" needs-you "This computer allows no ops command: list the ones this note may use in $RUNS/allowed-ops (one Bash(...) rule a line), then reply to run it again."
     return 0
@@ -923,7 +985,7 @@ run_note() {
   drop_field "$f" ended
   sync_now
   log="$RUNS/$id/run-$(date +%Y%m%d-%H%M%S).json"
-  if ! work=$(workspace "$id" "$repo" "$branch" 2> "$RUNS/$id/error"); then
+  if ! work=$(workspace "$id" "$repo" "$branch" "$local_only" 2> "$RUNS/$id/error"); then
     finish "$f" failed "$(cat "$RUNS/$id/error")"
     return 0
   fi
