@@ -282,6 +282,20 @@ app_note rev "Review PR 4"
 check "a signer that is not a computer does not run before it is trusted" '! H due | grep -qx rev && ! H run rev 2> /dev/null'
 H trust app "$app_fp" > /dev/null
 check "and runs once trusted, though the note comes from a phone" 'H due | grep -qx rev'
+# Both URLs lead to the local clone: a run that took them would start without any network.
+for url in "file://$T/remote/owner/app.git" "x@$T/remote/owner/app.git"; do
+  printf -- '---\ntitle: Repo as a URL\nfrom: iphone\ndate: 2026-01-02 10:00\nrepo: %s\nbranch: feat/x\nfor: laptop\nrun: now\nscope: read\n---\n\n## Next steps\nRead it.\n' \
+    "$url" > "$CLAUDE_HANDOFFS_DIR/byurl.md"
+  A sign byurl > /dev/null
+  rm -f "$STUB_ARGS"
+  H run byurl
+  check "a signer that is not a computer never names its repo as a URL ($url)" '[ "$(field byurl status)" = failed ] && grep -q "names its repo as a URL" "$CLAUDE_HANDOFFS_DIR/byurl.md" && [ ! -f "$STUB_ARGS" ]'
+  rm -f "$CLAUDE_HANDOFFS_DIR/byurl.md" && rm -rf "$HOME/.claude/handoff-runs/byurl"
+done
+run_note deskurl "Repo as a URL, from a computer" now read "file://$T/remote/owner/app.git"
+STUB=done H run deskurl
+check "a computer's note still names its repo as a URL" '[ "$(field deskurl status)" = done ] && [ -f "$STUB_ARGS" ]'
+rm -f "$CLAUDE_HANDOFFS_DIR/deskurl.md"
 cp "$CLAUDE_HANDOFFS_DIR/rev.md" "$T/rev.bak"
 sub rev '/^run: now$/a\
 status: needs-you

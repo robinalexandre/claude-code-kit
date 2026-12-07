@@ -898,6 +898,16 @@ run_note() {
   case "$scope" in read | review | edit | push | ops) ;; *) scope=edit ;; esac
   repo=$(field "$snap" repo)
   branch=$(field "$snap" branch)
+  # Only one of the user's computers may name a clone URL: from another signer (their app on a
+  # server) a repo is GitHub's owner/name, so such a note never makes this computer fetch from a
+  # host it chose.
+  case "$repo" in *://* | *@*)
+    if ! from_computer "$(field "$snap" signed_by)"; then
+      finish "$f" failed "Not run: this note names its repo as a URL ($repo) and was signed by $(field "$snap" signed_by), which is not one of your computers. Only a computer's note may name a clone URL; from any other signer the repo is GitHub's owner/name. Give it the repo as owner/name and launch it again."
+      return 0
+    fi
+    ;;
+  esac
   # An Azure DevOps PR names its repo in its URL: the clone found under the dev folder, by its origin.
   if [ "$scope" = review ] && [ -z "$repo" ] && [[ "$(field "$snap" pr)" =~ ^(https://[^/]+/.+/_git/[^/]+)/pullrequest/[0-9]+$ ]]; then
     repo=${BASH_REMATCH[1]}
