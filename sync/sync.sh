@@ -1054,7 +1054,14 @@ crypt_parse() { awk -v m="$CRYPT_MARK" '$0 == m { on = 1; next } on && $2 == "fi
 crypt_folders() { [ ! -f .gitattributes ] || crypt_parse < .gitattributes; }
 # crypt_known: the encrypted folders here and on origin/main as last fetched: another computer may
 # have encrypted a folder this one has not pulled yet, and nothing of it must be committed in clear.
-crypt_known() { { crypt_folders; git show origin/main:.gitattributes 2> /dev/null | crypt_parse; } | LC_ALL=C sort -u; }
+# Git Bash would rewrite "origin/main:.gitattributes" as a Windows path list: the blob goes by
+# its id instead.
+crypt_known() {
+  local blob
+  blob=$(git rev-parse -q --verify "refs/remotes/origin/main^{tree}" 2> /dev/null) &&
+    blob=$(git ls-tree "$blob" .gitattributes | awk '{ print $3 }')
+  { crypt_folders; [ -z "$blob" ] || git cat-file blob "$blob" 2> /dev/null | crypt_parse; } | LC_ALL=C sort -u
+}
 crypt_on() { [ -n "$(crypt_folders)" ]; }
 crypt_unlocked() { [ -f .git/git-crypt/keys/default ] && [ -n "$(git config --get filter.git-crypt.smudge)" ]; }
 crypt_locked() { crypt_on && ! crypt_unlocked; }
