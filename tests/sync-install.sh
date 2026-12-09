@@ -16,6 +16,8 @@ SYNC="$T/home/.claude-sync"
 mkdir -p "$SYNC/inventory" "$SYNC/machines"
 cp "$KIT"/sync/*.sh "$SYNC/"
 git -C "$SYNC" init -q
+# A clone (git mode): a Syncthing folder would get a placeholder identity and not stop.
+git -C "$SYNC" remote add origin https://example.invalid/config.git
 here=$(hostname 2> /dev/null | tr -d '\r' | head -1)
 printf '{"machine": "mac", "host": "someone-elses-mac"}\n' > "$SYNC/inventory/mac.json"
 printf '{"machine": "pc", "host": "%s"}\n' "$here" > "$SYNC/inventory/pc.json"
