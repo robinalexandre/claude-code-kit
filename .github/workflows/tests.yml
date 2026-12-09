@@ -100,6 +100,10 @@ jobs:
           bash tests/sync-pingpong.sh
       - name: The sync's pr-watch conflicts
         run: bash tests/sync-prwatch-conflict.sh
+      - name: The sync over Syncthing, and its bridge to the git computers
+        run: |
+          bash tests/sync-syncthing.sh
+          bash tests/sync-bridge.sh
       - name: The lock folders, even where mkdir is not atomic
         run: bash tests/locks.sh
       # The template is a GitHub workflow: it runs on Linux runners, so it is tested where bash and jq match them.

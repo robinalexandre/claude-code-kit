@@ -6,10 +6,19 @@ description: The user's personal knowledge base, shared by every computer (and t
 # Knowledge base (kb)
 
 Notes are the truth, the index is a cache. A note is one Markdown file in the notes folder:
-`~/.claude-sync/knowledge/` (the config sync repo, so it reaches every computer and the
+`~/.claude-sync/knowledge/` (the config sync folder, so it reaches every computer and the
 user's other agents), else `~/.claude/knowledge/`, or `KB_NOTES` from `~/.claude/kb/kb.env`;
 with a front matter and `[[links]]` to other notes. The `kb` command indexes them in SQLite:
 full text, local multilingual embeddings, and the link graph.
+
+The store travels the way the config sync does: a git repo on any host, or Syncthing
+(`"syncMode": "syncthing"`, see the sync's README). Either way `kb` only reads the folder. For
+a server: `kb serve --repo-dir` keeps a git clone pulled; with Syncthing, give it the synced
+folder instead (`kb --notes <folder>/knowledge serve`, or `KB_NOTES`; a read-only mount in a
+container) and
+`KB_PULL_SECONDS` becomes how often it indexes again. Two computers that edited the same note
+before they met leave a `.sync-conflict-` copy, which the sync merges (`sync.sh tidy`); `kb`
+skips nothing special, so tidy before you trust a duplicate hit.
 
 The command: `$KB_BIN` if set, else `~/.claude/kb/venv/bin/kb` (`venv/Scripts/kb.exe` on
 Windows). Every command takes `--json`. Nothing here needs a network, unless a server is set

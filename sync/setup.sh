@@ -86,16 +86,45 @@ if [ -d "$SYNC/.git" ]; then
   kit_setup_mark config-sync done
   exit 0
 fi
+kit_has git jq || exit 0
+# A folder Syncthing brought from another computer: it holds the engine but no .git yet.
+if [ -f "$SYNC/sync.sh" ]; then
+  echo "~/.claude-sync came from another computer through Syncthing: installing it here (syncthing mode)."
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) machine=windows ;; Darwin) machine=mac ;; *) machine=linux ;; esac
+  machine=$(reply config-sync.machine "A name for this computer in the sync (e.g. work-pc, home-mac):" "$machine")
+  dev=$(reply config-sync.dev "Folder that holds your git repos:" "${CLAUDE_DEV_ROOT:-~/dev}")
+  bash "$SYNC/install.sh" "$machine" "$dev" && kit_setup_mark config-sync done
+  exit 0
+fi
 if [ -e "$SYNC" ]; then
   echo "~/.claude-sync exists but is not a git repo: move it away, then run this again."
   exit 0
 fi
-kit_has git jq || exit 0
 
 echo "The config sync keeps your CLAUDE.md, memory, skills, plugins and settings the same on all your computers,"
-echo "MCP secrets replaced by __SECRET__, through an empty private git repo of your own (GitHub, GitLab, Azure"
-echo "DevOps, any host). On your next computer, give the same repo: what the first one saved is installed there."
-echo "Details: $(kit_path "$HERE/README.md")"
+echo "MCP secrets replaced by __SECRET__. The folder travels either through an empty private git repo of your own"
+echo "(GitHub, GitLab, Azure DevOps, any host) or through Syncthing (peer to peer, no git host needed), with an"
+echo "optional git backup. Details: $(kit_path "$HERE/README.md")"
+mode=$(reply config-sync.mode "How should your computers share it: syncthing (default), both (Syncthing, plus a git backup pushed from this computer), or git (a git host only, e.g. where Syncthing can't run)?" syncthing)
+case "$mode" in git | both) ;; *) mode=syncthing ;; esac
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) machine=windows ;; Darwin) machine=mac ;; *) machine=linux ;; esac
+if [ "$mode" = syncthing ]; then
+  mkdir -p "$SYNC"
+  git -C "$SYNC" init -q -b main 2> /dev/null || { git -C "$SYNC" init -q && git -C "$SYNC" symbolic-ref HEAD refs/heads/main; }
+  put_engine "$(version)"
+  bash "$SYNC/sync.sh" stignore > /dev/null 2>&1 || printf '%s\n' .git .state .machine '*.tmp' '*.bak' > "$SYNC/.stignore"
+  machine=$(reply config-sync.machine "A name for this computer in the sync (e.g. work-pc, home-mac):" "$machine")
+  dev=$(reply config-sync.dev "Folder that holds your git repos:" "${CLAUDE_DEV_ROOT:-~/dev}")
+  bash "$SYNC/install.sh" "$machine" "$dev" || {
+    echo "The sync's install stopped; run it again with: bash ~/.claude-sync/install.sh"
+    exit 0
+  }
+  kit_setup_mark config-sync done
+  echo "Now share ~/.claude-sync in Syncthing with your other computers (its .stignore keeps .git, .state and"
+  echo ".machine on each one). On each of them: write the same .stignore in an empty ~/.claude-sync first, add the"
+  echo "folder in Syncthing, then run this setup again there. Steps: $(kit_path "$HERE/README.md")"
+  exit 0
+fi
 url=$(reply config-sync.repo "Its clone URL (blank: create one on GitHub with gh, or set it up later):")
 if [ -z "$url" ]; then
   if ! command -v gh > /dev/null 2>&1 || ! gh auth status > /dev/null 2>&1; then
@@ -121,7 +150,6 @@ if [ ! -f "$SYNC/sync.sh" ]; then
   echo "First computer: putting the sync engine in the repo."
   put_engine "$(version)"
 fi
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) machine=windows ;; Darwin) machine=mac ;; *) machine=linux ;; esac
 machine=$(reply config-sync.machine "A name for this computer in the sync (e.g. work-pc, home-mac):" "$machine")
 dev=$(reply config-sync.dev "Folder that holds your git repos:" "${CLAUDE_DEV_ROOT:-~/dev}")
 bash "$SYNC/install.sh" "$machine" "$dev" || {
@@ -129,6 +157,14 @@ bash "$SYNC/install.sh" "$machine" "$dev" || {
   exit 0
 }
 kit_setup_mark config-sync done
+if [ "$mode" = both ]; then
+  # Syncthing carries the folder from now on; this computer pushes the git backup from its syncs.
+  m="$SYNC/machines/$(tr -d '[:space:]' < "$SYNC/.machine").json"
+  jq '.syncMode = "syncthing" | .gitBackup = true' "$m" > "$m.tmp" && mv "$m.tmp" "$m"
+  bash "$SYNC/sync.sh" stignore > /dev/null
+  echo "Syncthing mode, with the git backup pushed from this computer. Share ~/.claude-sync in Syncthing with your"
+  echo "other computers (its .stignore keeps .git, .state and .machine on each one); steps: $(kit_path "$HERE/README.md")"
+fi
 
 # Encrypted folders: offered once on the first computer; a later computer with the repo already
 # encrypted only needs the key.

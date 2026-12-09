@@ -12,6 +12,14 @@
 #   install  first run on a machine: backs up ~/.claude, then copies the repo's config into it
 #   init     first run ever: copies this machine's config into an empty repo
 #   crypt    encrypted folders (git-crypt): crypt status | on <folder>… | export <key file> | unlock <key file>
+#   tidy     Syncthing's conflict copies: merges what is safe, lists the rest (tidy | list | keep <file> | take <copy>)
+#   backup   syncthing mode: commits the folder as it is and pushes it, git being a backup only
+#   stignore syncthing mode: writes .stignore, what Syncthing must leave on each computer
+#   bridge   syncthing mode, on an always-on node: carries changes both ways between Syncthing and
+#            the git remote, for the computers that can only use git
+# machines/<name>.json "syncMode" picks how the files travel: "git" (default: a remote every
+# computer pulls and pushes) or "syncthing" (Syncthing carries the folder; git keeps a local
+# snapshot here, and one place may push it as a backup with sync.sh backup).
 set -u
 
 SYNC=${SYNC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
@@ -68,6 +76,22 @@ tell() {
   printf '{"systemMessage": "%s"}\n' "$msg"
 }
 
+# sync_mode: this computer's syncMode, read without jq: the poll runs before any setup.
+sync_mode() {
+  local m mode
+  m=$(tr -d '[:space:]' < "$SYNC/.machine" 2> /dev/null)
+  mode=$(grep -o '"syncMode"[[:space:]]*:[[:space:]]*"[a-z]*"' "$SYNC/machines/$m.json" 2> /dev/null | sed 's/.*"\([a-z]*\)"$/\1/')
+  echo "${mode:-git}"
+}
+# poll_head: what a poll answers, origin/main in git mode, the local snapshot in syncthing mode.
+poll_head() {
+  if [ "$(sync_mode)" = syncthing ]; then
+    git -C "$SYNC" rev-parse -q --verify HEAD 2> /dev/null
+  else
+    git -C "$SYNC" rev-parse -q --verify refs/remotes/origin/main 2> /dev/null
+  fi
+}
+
 # A paused computer neither pulls nor pushes until `resume`; SYNC_FORCE=1 runs one sync anyway.
 case "${1:-}" in
   pause)
@@ -81,10 +105,10 @@ case "${1:-}" in
     echo "sync resumed on this computer"
     exit 0
     ;;
-  bg | start | poll | fresh | morning | run | now | install)
+  bg | start | poll | fresh | morning | run | now | install | backup | bridge)
     if [ -f "$STATE/paused" ] && [ -z "${SYNC_FORCE:-}" ]; then
       case "$1" in
-        poll) echo "head $(git -C "$SYNC" rev-parse -q --verify refs/remotes/origin/main 2> /dev/null)" ;;
+        poll) echo "head $(poll_head)" ;;
         start | now) echo "Claude config sync is paused on this computer since $(cat "$STATE/paused") (bash ~/.claude-sync/sync.sh resume)" ;;
       esac
       exit 0
@@ -113,12 +137,22 @@ case "${1:-}" in
     mkdir -p "$STATE"
     now=$(date +%s)
     last=$(cat "$STATE/poll-at" 2> /dev/null)
-    known=$(git -C "$SYNC" rev-parse -q --verify refs/remotes/origin/main 2> /dev/null)
+    known=$(poll_head)
     if [ $((now - ${last:-0})) -lt "$POLL_EVERY_SEC" ]; then
       echo "head $known"
       exit 0
     fi
     echo "$now" > "$STATE/poll-at"
+    # Syncthing writes the other computers' changes straight into the folder: a sync runs when the
+    # folder differs from the last snapshot, and the snapshot it commits is the new head.
+    if [ "$(sync_mode)" = syncthing ]; then
+      if [ -n "$(git -C "$SYNC" status --porcelain 2> /dev/null | head -1)" ]; then
+        echo "files came in: syncing"
+        bash "$SYNC/sync.sh" run pull
+      fi
+      echo "head $(poll_head)"
+      exit 0
+    fi
     remote=$(GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=10 \
       git -C "$SYNC" ls-remote origin refs/heads/main 2> /dev/null | cut -f1)
     if [ -z "$remote" ] || [ "$remote" = "$known" ]; then
@@ -134,7 +168,7 @@ esac
 case "${1:-}" in
   # A pull can rewrite sync.sh while bash is still reading it, so the commands
   # that pull run from a private copy.
-  run | now | install | fresh | morning)
+  run | now | install | fresh | morning | backup | bridge)
     if [ -z "${SYNC_DIR:-}" ]; then
       mkdir -p "$SYNC/.state"
       find "$SYNC/.state" -maxdepth 1 -name 'run-*.sh' -mmin +60 -exec rm -f {} + 2> /dev/null
@@ -196,6 +230,14 @@ if [ -z "$MACHINE" ] || [ ! -f "machines/$MACHINE.json" ]; then
   exit 1
 fi
 MCONF="machines/$MACHINE.json"
+SYNC_MODE=$(jq -r '.syncMode // "git"' "$MCONF")
+case "$SYNC_MODE" in
+  git | syncthing) ;;
+  *)
+    echo "sync: syncMode in $MCONF is \"$SYNC_MODE\"; it takes git or syncthing" >&2
+    exit 1
+    ;;
+esac
 EXCLUDES=$(jq -r '.exclude[]?' "$MCONF")
 MCP_EXCLUDE=$(jq -c '.mcpExclude // []' "$MCONF")
 DEV_DIR=$(jq -r '.devDir // "~/dev"' "$MCONF")
@@ -350,7 +392,7 @@ claude_json() { if [ -f "$CLAUDE_JSON" ]; then cat "$CLAUDE_JSON"; else echo '{}
 ignored() {
   local p
   case "$1" in
-    skills/synced | skills/synced/* | */.claude-plugin/types/* | *node_modules/* | .DS_Store | */.DS_Store | *.bak | *.backup.* | *.tmp) return 0 ;;
+    skills/synced | skills/synced/* | */.claude-plugin/types/* | *node_modules/* | .DS_Store | */.DS_Store | *.bak | *.backup.* | *.tmp | *.sync-conflict-*) return 0 ;;
   esac
   for p in $EXCLUDES; do
     case "$1" in "$p" | "$p"/*) return 0 ;; esac
@@ -402,11 +444,20 @@ changed_files() {
 # under DST match SRC. Capturing replaces secrets (view); applying puts this
 # machine's own values back (write_local).
 mirror() {
-  local mode=$1 src=$2 dst=$3 want have gone f count rc special cipher="" todo
+  local mode=$1 src=$2 dst=$3 want have gone f count rc special cipher="" todo busy=""
   [ "$mode" = capture ] && crypt_folders | grep -qxF -- "$dst" && cipher=1
   want=$(files_in "$src" "$4")
   have=$(files_in "$dst" "$4")
   gone=$(LC_ALL=C comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$have") | grep -v '^$')
+  if [ "$mode" = capture ] && [ "$SYNC_MODE" = syncthing ]; then
+    # Syncthing may have written a file of DST since this run committed the folder: that is another
+    # computer's change, left for the next run to apply rather than overwritten or deleted here.
+    busy=$(git -c core.quotepath=off status --porcelain -uall -- "$dst" | cut -c4- | sed "s#^$dst/##")
+    gone=$(printf '%s\n' "$gone" | BUSY=$busy KNOWN=$(git -c core.quotepath=off ls-tree -r --name-only HEAD -- "$dst" | sed "s#^$dst/##") awk '
+      BEGIN { n = split(ENVIRON["BUSY"], b, "\n"); for (i = 1; i <= n; i++) busy[b[i]] = 1
+        n = split(ENVIRON["KNOWN"], k, "\n"); for (i = 1; i <= n; i++) known[k[i]] = 1 }
+      $0 != "" && !($0 in busy) && ($0 in known)')
+  fi
   count=$(printf '%s' "$gone" | grep -c .)
   if [ "$count" -gt "${5:-$MAX_DELETES}" ]; then
     fail "refusing to delete $count files in $dst at once; run: bash ~/.claude-sync/sync.sh now"
@@ -423,10 +474,11 @@ mirror() {
   fi
   # Only the files that may hold a secret and those whose bytes differ need a look: an unchanged
   # file was skipped by cmp further down anyway.
-  todo=$(printf '%s\n' "$want" | SPECIAL=$special CHANGED_FILES=$(changed_files "$src" "$dst" "$want") awk '
+  todo=$(printf '%s\n' "$want" | SPECIAL=$special BUSY=${busy:-} CHANGED_FILES=$(changed_files "$src" "$dst" "$want") awk '
     BEGIN { n = split(ENVIRON["SPECIAL"], s, "\n"); for (i = 1; i <= n; i++) keep[s[i]] = 1
-      n = split(ENVIRON["CHANGED_FILES"], c, "\n"); for (i = 1; i <= n; i++) keep[c[i]] = 1 }
-    $0 != "" && ($0 in keep)')
+      n = split(ENVIRON["CHANGED_FILES"], c, "\n"); for (i = 1; i <= n; i++) keep[c[i]] = 1
+      n = split(ENVIRON["BUSY"], b, "\n"); for (i = 1; i <= n; i++) busy[b[i]] = 1 }
+    $0 != "" && ($0 in keep) && !($0 in busy)')
   special=$'\n'$special$'\n'
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -481,12 +533,18 @@ replace_json() {
   fi
 }
 
+# settings_view OLD: ~/.claude/settings.json as it would be shared, OLD being the shared file it
+# would replace.
+settings_view() {
+  jq --arg h "$HOME_FWD" --slurpfile m "$MCONF" --slurpfile old "$1" \
+    "$JQ_LIB del(.env.CLAUDE_DEV_ROOT) | if .env == {} then del(.env) else . end | unrender(\$h) | unmerge(\$m[0].settings // {}; \$old[0]) | redact_settings" \
+    "$CLAUDE/settings.json"
+}
+
 capture_settings() {
   [ -f "$CLAUDE/settings.json" ] || return 0
   [ -f settings.shared.json ] || echo '{}' > settings.shared.json
-  jq --arg h "$HOME_FWD" --slurpfile m "$MCONF" --slurpfile old settings.shared.json \
-    "$JQ_LIB del(.env.CLAUDE_DEV_ROOT) | if .env == {} then del(.env) else . end | unrender(\$h) | unmerge(\$m[0].settings // {}; \$old[0]) | redact_settings" \
-    "$CLAUDE/settings.json" > "$TMP/shared.json" || {
+  settings_view settings.shared.json > "$TMP/shared.json" || {
     fail "~/.claude/settings.json is not valid JSON"
     return 1
   }
@@ -642,7 +700,7 @@ report() {
   elif [ -n "${SCANNED:-}" ]; then
     rm -f "$STATE/kept-warn"
   fi
-  msg=$(cat "$STATE/mcp-warn" "$STATE/kept-warn" 2> /dev/null | paste -sd ';' - | sed 's/;/; /g')
+  msg=$(cat "$STATE/mcp-warn" "$STATE/kept-warn" "$STATE/backup-warn" 2> /dev/null | paste -sd ';' - | sed 's/;/; /g')
   if [ -n "$msg" ]; then warn "$msg"; else rm -f "$STATE/warn"; fi
 }
 
@@ -682,7 +740,7 @@ in_repo() { git -C "$1" rev-parse --is-inside-work-tree > /dev/null 2>&1; }
 
 agent_junk() {
   case "$1" in
-    .claude/worktrees/* | */.claude/worktrees/* | .DS_Store | */.DS_Store | *.log | *node_modules/* | *.swp | *~) return 0 ;;
+    .claude/worktrees/* | */.claude/worktrees/* | .DS_Store | */.DS_Store | *.log | *node_modules/* | *.swp | *~ | *.sync-conflict-*) return 0 ;;
   esac
   return 1
 }
@@ -742,6 +800,8 @@ capture_file() {
   local rc kept="$STATE/kept/${3#"$STATE"/}"
   # After both sides changed, apply_file decides, deleting included.
   [ -f "$STATE/conflict/${3#"$STATE"/}" ] && return 0
+  # Syncthing brought another computer's version since the last sync here: apply_file decides too.
+  [ "$SYNC_MODE" = syncthing ] && [ -f "$2" ] && [ -f "$3" ] && ! cmp -s "$2" "$3" && return 0
   if [ ! -f "$1" ]; then
     if [ -f "$3" ]; then
       rm -f "$2" "$3" && CHANGED=$((CHANGED + 1))
@@ -845,7 +905,7 @@ apply_file() {
 }
 
 # seen_files DIR: the files under DIR, relative to it.
-seen_files() { [ -d "$1" ] && (cd "$1" && find . -type f | sed 's#^\./##'); }
+seen_files() { [ -d "$1" ] && (cd "$1" && find . -type f ! -name '*.sync-conflict-*' | sed 's#^\./##'); }
 
 capture_repos() {
   local id r f key seen mcp_keys root
@@ -879,7 +939,7 @@ apply_repos() {
       [ -f "$seen" ] && [ -f "$r/$f" ] && ! is_cipher "$r/$f" && cmp -s "repos/$id/$f" "$seen" && continue
       tracked "$r" "$f" && continue
       apply_file "repos/$id/$f" "$r/$f" "$seen" || return 1
-    done < <(cd "repos/$id" && find . \( -path ./mcp -o -path ./root \) -prune -o -type f -print | sed 's#^\./##')
+    done < <(cd "repos/$id" && find . \( -path ./mcp -o -path ./root \) -prune -o -type f ! -name '*.sync-conflict-*' -print | sed 's#^\./##')
     apply_mcp "repos/$id/mcp" "$STATE/mcp-seen/$id.json" "$(project_key "$r")" "$r" || return 1
   done < <(repos)
 }
@@ -971,7 +1031,7 @@ apply_memories() {
     [ -d "$DEV_DIR/$d" ] || continue
     in_repo "$DEV_DIR/$d" && continue
     apply_memory "memory-folders/$d" "$DEV_DIR/$d" || return 1
-  done < <(find memory-folders -type f | sed 's#/[^/]*$##' | LC_ALL=C sort -u)
+  done < <(find memory-folders -type f ! -name '*.sync-conflict-*' | sed 's#/[^/]*$##' | LC_ALL=C sort -u)
 }
 
 # Repos and folders are scanned at most every SCAN_EVERY_MIN, or at once when
@@ -1000,7 +1060,8 @@ crypt_unlocked() { [ -f .git/git-crypt/keys/default ] && [ -n "$(git config --ge
 crypt_locked() { crypt_on && ! crypt_unlocked; }
 # crypt_skip FOLDER: whether the sync must leave FOLDER alone here: encrypted (here or on origin),
 # and this computer has no key.
-crypt_skip() { ! crypt_unlocked && crypt_known | grep -qxF -- "$1"; }
+# In syncthing mode the folder arrives in clear whatever the key: nothing to leave alone.
+crypt_skip() { [ "$SYNC_MODE" = git ] && ! crypt_unlocked && crypt_known | grep -qxF -- "$1"; }
 crypt_told() {
   printf 'has encrypted folders (%s) locked on this computer: they are left alone here until you run bash ~/.claude-sync/sync.sh crypt unlock <key file>' "$(crypt_folders | tr '\n' ' ' | sed 's/ $//')"
 }
@@ -1247,7 +1308,7 @@ apply_local() {
 
 commit() {
   local f excl=()
-  if ! crypt_unlocked; then
+  if [ "$SYNC_MODE" = git ] && ! crypt_unlocked; then
     while IFS= read -r f; do [ -n "$f" ] && excl+=(":(exclude)$f"); done < <(crypt_known)
   fi
   git add -A -- . ${excl[@]+"${excl[@]}"}
@@ -1264,7 +1325,7 @@ commit() {
     fail "a change looks like it holds a secret (token or key), so nothing was synced; see: git -C ~/.claude-sync diff"
     return 1
   fi
-  git commit -qm "chore(sync): update from $MACHINE" && say "saved local changes"
+  git commit -qm "chore(sync): ${1:-update from $MACHINE}" && say "${2:-saved local changes}"
 }
 
 # timed SECONDS CMD...: runs CMD, killing it after SECONDS.
@@ -1517,17 +1578,347 @@ plugin_hooks() {
   return 0
 }
 
+# --- Syncthing mode --------------------------------------------------------------------------
+# Syncthing carries the folder between computers and writes the other computers' changes straight
+# into it. Git stays: each computer commits the folder as it finds it to a local snapshot, so what
+# came in is applied to ~/.claude exactly like a pull (catch_up), and one place may push that
+# snapshot as a backup (sync.sh backup). Nothing ever pulls from the remote in this mode.
+
+# What Syncthing must leave on each computer: git's own folder (each computer has its own), the
+# sync's state, the computer's name, half-written files and the .bak copies tidy keeps.
+STIGNORE='// Written by sync.sh (sync.sh stignore): what Syncthing leaves on each computer.
+.git
+.state
+.machine
+(?d).DS_Store
+*.tmp
+*.stackdump
+*.bak'
+
+write_stignore() {
+  [ "$(cat .stignore 2> /dev/null)" = "$STIGNORE" ] || printf '%s\n' "$STIGNORE" > .stignore
+}
+
+backup_only() {
+  [ "$(jq -r '.backupOnly // false' "$MCONF")" = true ] || return 1
+  fail "$MACHINE only keeps the git backup of the folder (backupOnly in $MCONF): run bash sync.sh backup or bridge there"
+  return 0
+}
+
+# merge_settings BASE: Syncthing brought a new settings.shared.json (or this computer's overlay)
+# since BASE, the commit this computer last matched. This computer's own changes since then are
+# merged into it by key, like a pull merges them, then settings.json is built again.
+merge_settings() {
+  if [ ! -f "$CLAUDE/settings.json" ] || [ ! -f settings.shared.json ]; then
+    apply_settings
+    return
+  fi
+  if git cat-file -e "$1:settings.shared.json" 2> /dev/null; then
+    blob "$1" settings.shared.json > "$TMP/settings-base.json" || return 1
+  else
+    echo '{}' > "$TMP/settings-base.json"
+  fi
+  settings_view "$TMP/settings-base.json" > "$TMP/settings-ours.json" || {
+    fail "~/.claude/settings.json is not valid JSON"
+    return 1
+  }
+  cp settings.shared.json "$TMP/settings-merged.json" &&
+    bash "$SYNC/json-merge.sh" "$TMP/settings-base.json" "$TMP/settings-merged.json" "$TMP/settings-ours.json" || {
+    fail "could not merge this computer's settings with the ones Syncthing brought"
+    return 1
+  }
+  replace_json settings.shared.json "$TMP/settings-merged.json"
+  apply_settings
+}
+
+# absorb: commits the folder as Syncthing left it (the other computers' changes, and what skills
+# wrote straight into it), then readies what a pull would: the settings merge, the MCP servers and
+# the repo scan when what came in touches them.
+absorb() {
+  local base came
+  base=$(cat "$STATE/applied" 2> /dev/null)
+  commit "files found on $MACHINE (Syncthing)" "took in the files Syncthing brought" || return 1
+  [ -n "$base" ] && git cat-file -e "$base^{commit}" 2> /dev/null || return 0
+  came=$(git -c core.quotepath=off diff --name-only "$base" HEAD)
+  [ -n "$came" ] || return 0
+  grep -q '^mcp/' <<< "$came" && MCP_NOW=1
+  grep -qE '^(repos|folders|memory-repos|memory-folders)/' <<< "$came" && SCAN_NOW=1
+  if grep -qxF -e settings.shared.json -e "$MCONF" <<< "$came"; then merge_settings "$base" || return 1; fi
+  return 0
+}
+
+# Syncthing keeps both sides of a file changed on two computers before they met: the newer one
+# under the file's name, the other as NAME.sync-conflict-<date>-<time>-<device>.EXT.
+# tidy merges what it safely can: notes (memory, knowledge, an assistant's notes) keep both texts,
+# with the lines they share once; JSON keeps the newer file and the other as FILE.bak, which stays
+# on this computer; a copy identical to the file goes. The rest is listed for the user.
+conflict_copies() {
+  find . \( -path ./.git -o -path ./.state \) -prune -o -type f -name '*.sync-conflict-*' -print 2> /dev/null |
+    sed 's#^\./##' | LC_ALL=C sort
+}
+original_of() { printf '%s\n' "$1" | sed -E 's/\.sync-conflict-[0-9]{8}-[0-9]{6}-[A-Za-z0-9]{7}//'; }
+# Notes are the Markdown files of the memory and knowledge folders, plus the patterns listed in
+# sync.json's "notes" (e.g. "assistant/facts/*.md"), shared by every computer.
+mergeable_note() {
+  local p
+  case "$1" in memory/*.md | memory-repos/*.md | memory-folders/*.md | knowledge/*.md) return 0 ;; esac
+  [ -f sync.json ] || return 1
+  while IFS= read -r p; do
+    # shellcheck disable=SC2254
+    [ -n "$p" ] && case "$1" in $p) return 0 ;; esac
+  done < <(jq -r '.notes[]? | strings' sync.json 2> /dev/null)
+  return 1
+}
+
+# merge_note FILE COPY: both texts in FILE. The snapshot's version is the common base when there is
+# one; without it, FILE then the lines of COPY that FILE lacks.
+merge_note() {
+  local rc
+  if git cat-file -e "HEAD:$1" 2> /dev/null && blob HEAD "$1" > "$TMP/note-base" 2> /dev/null; then
+    git merge-file --union -p "$1" "$TMP/note-base" "$2" > "$TMP/note-merged"
+    rc=$?
+    [ "$rc" -ge 0 ] && [ "$rc" -lt 128 ] || return 1
+  else
+    awk 'FNR == NR { seen[$0] = 1; print; next } !($0 in seen) { seen[$0] = 1; print }' "$1" "$2" > "$TMP/note-merged" || return 1
+  fi
+  cp "$TMP/note-merged" "$1" && rm -f "$2"
+}
+
+# tidy_auto [quiet]: resolves what it can, writes the rest to .state/conflicts.
+tidy_auto() {
+  local copy orig left=""
+  mkdir -p "$TMP"
+  while IFS= read -r copy; do
+    [ -n "$copy" ] && [ -f "$copy" ] || continue
+    orig=$(original_of "$copy")
+    if [ ! -f "$orig" ]; then
+      mv "$copy" "$orig" && say "tidy: $orig was only left as a conflict copy, put back"
+    elif cmp -s "$copy" "$orig"; then
+      rm -f "$copy" && say "tidy: dropped $copy, the same as $orig"
+    elif mergeable_note "$orig" && is_text "$orig" && is_text "$copy"; then
+      if merge_note "$orig" "$copy"; then say "tidy: merged $copy into $orig"; else left="$left$copy"$'\n'; fi
+    elif is_json "$orig" && is_json "$copy"; then
+      if [ "$(jq -S . "$orig")" = "$(jq -S . "$copy")" ]; then
+        rm -f "$copy" && say "tidy: dropped $copy, the same JSON as $orig"
+      elif [ "$copy" -nt "$orig" ]; then
+        mv "$orig" "$orig.bak" && mv "$copy" "$orig" && say "tidy: kept the newer $orig (from the conflict copy), the other in $orig.bak"
+      else
+        mv "$copy" "$orig.bak" && say "tidy: kept the newer $orig, the other in $orig.bak"
+      fi
+    else
+      left="$left$copy"$'\n'
+    fi
+  done < <(conflict_copies)
+  if [ -n "$left" ]; then printf '%s' "$left" > "$STATE/conflicts"; else rm -f "$STATE/conflicts" "$STATE/conflicts-told"; fi
+  return 0
+}
+
+tidy() {
+  local cmd=${1:-auto} f orig
+  case "$cmd" in
+    auto)
+      lock 60 || {
+        echo "another sync is running; try again in a moment"
+        return 1
+      }
+      VERBOSE=1 tidy_auto
+      ;;
+    list) ;;
+    keep)
+      [ -n "${2:-}" ] || {
+        echo "usage: sync.sh tidy keep <file>   (drops every conflict copy of <file>)"
+        return 2
+      }
+      orig=$(original_of "$2")
+      while IFS= read -r f; do
+        [ "$(original_of "$f")" = "$orig" ] && rm -f "$f" && echo "dropped $f"
+      done < <(conflict_copies)
+      ;;
+    take)
+      [ -f "${2:-}" ] && [ "$(original_of "$2")" != "$2" ] || {
+        echo "usage: sync.sh tidy take <conflict copy>   (the copy replaces the file)"
+        return 2
+      }
+      mv "$2" "$(original_of "$2")" && echo "$(original_of "$2") now holds the conflict copy"
+      ;;
+    *)
+      echo "usage: sync.sh tidy [list | keep <file> | take <conflict copy>]" >&2
+      return 2
+      ;;
+  esac
+  conflict_copies | grep . > "$STATE/conflicts" || rm -f "$STATE/conflicts" "$STATE/conflicts-told"
+  if [ -s "$STATE/conflicts" ]; then
+    echo "conflict copies left (Syncthing kept both sides; keep yours with tidy keep <file>, or take the copy with tidy take <copy>):"
+    sed 's#^#  ~/.claude-sync/#' "$STATE/conflicts"
+  else
+    echo "no conflict copies left"
+  fi
+}
+
+# push_backup (sync.sh backup): syncthing mode, on the one place that keeps the git history: commits
+# the folder as it is and pushes it. It never pulls: the remote is a backup, and anything else
+# pushing to it stops here.
+push_backup() {
+  [ "$SYNC_MODE" = syncthing ] || {
+    echo "sync.sh backup is for syncthing mode; in git mode every sync pushes already"
+    return 2
+  }
+  git remote get-url origin > /dev/null 2>&1 || {
+    fail "no remote to push the backup to: git -C ~/.claude-sync remote add origin <your private repo's URL>"
+    return 1
+  }
+  if crypt_on && ! crypt_unlocked; then
+    fail "this computer has no git-crypt key: a backup from here would push the encrypted folders in clear (sync.sh crypt unlock <key file>)"
+    return 1
+  fi
+  git_setup
+  write_stignore
+  tidy_auto quiet
+  commit "snapshot from $MACHINE" "committed the folder for the backup" || return 1
+  timed "$NET_TIMEOUT" git fetch -q origin || {
+    fail "could not reach the backup repo ($(git remote get-url origin | sed -E 's#://[^/@]*@#://#'))"
+    return 1
+  }
+  if has_remote_main && ! git merge-base --is-ancestor origin/main HEAD; then
+    fail "origin/main holds commits this backup lacks, so something else pushes there; in syncthing mode git is only this backup. See git -C ~/.claude-sync log HEAD..origin/main; to keep the folder as it is: git -C ~/.claude-sync push --force-with-lease origin HEAD:main"
+    return 1
+  fi
+  if ahead; then
+    timed "$NET_TIMEOUT" git push -q origin HEAD:main || {
+      fail "could not push the backup"
+      return 1
+    }
+    say "pushed the backup"
+  else
+    say "backup already up to date"
+  fi
+  rm -f "$STATE/error"
+}
+
+# backup_due [force]: the computer whose machine file says "gitBackup": true pushes the backup from
+# its own syncs, at most every BACKUP_EVERY_MIN (or at a forced one: session start, the morning run).
+BACKUP_EVERY_MIN=30
+backup_due() {
+  [ "$(jq -r '.gitBackup // false' "$MCONF")" = true ] || return 1
+  [ "${1:-}" = force ] || [ ! -f "$STATE/backup-at" ] || [ -n "$(find "$STATE/backup-at" -mmin +"$BACKUP_EVERY_MIN" 2> /dev/null)" ] || return 1
+  touch "$STATE/backup-at"
+}
+
+# bridge_tree OURS THEIRS: the tree of their merge, computed without touching the folder, so
+# Syncthing never sees a half-merged file nor conflict markers. pr-watch's modify/delete conflicts
+# end as rebase_resolve ends them: the deletion wins for an active record, done/ keeps its record.
+bridge_tree() {
+  local out rc tree f stages idx="$TMP/bridge-index"
+  out=$(git merge-tree --write-tree "$1" "$2")
+  rc=$?
+  tree=$(printf '%s\n' "$out" | head -1)
+  [ "$rc" -eq 0 ] && { echo "$tree"; return 0; }
+  [ "$rc" -eq 1 ] || return 2
+  rm -f "$idx"
+  GIT_INDEX_FILE=$idx git read-tree "$tree" || return 2
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in pr-watch/*) ;; *) echo "$f"; return 1 ;; esac
+    stages=$(printf '%s\n' "$out" | awk -v f="$f" -F '\t' 'NR == 1 { next } $0 == "" { exit } $2 == f { split($1, p, " "); printf "%s", p[3] }')
+    case "$stages" in 12 | 13) ;; *) echo "$f"; return 1 ;; esac
+    if [[ $f != pr-watch/done/* ]]; then GIT_INDEX_FILE=$idx git update-index --force-remove -- "$f" || return 2; fi
+  done < <(printf '%s\n' "$out" | awk -F '\t' 'NR == 1 { next } $0 == "" { exit } { print $2 }' | LC_ALL=C sort -u)
+  GIT_INDEX_FILE=$idx git write-tree
+}
+
+# bridge (sync.sh bridge): an always-on Syncthing node that also keeps the git remote, for the
+# computers that can only use git (a work computer whose IT forbids Syncthing). Each run commits
+# what Syncthing brought, merges what the git computers pushed, moves the folder forward to the
+# merge (Syncthing carries it to the others) and pushes it (the git computers pull it).
+bridge() {
+  local theirs merged tree
+  [ "$SYNC_MODE" = syncthing ] || {
+    echo "sync.sh bridge is for a Syncthing node (syncMode syncthing in $MCONF)"
+    return 2
+  }
+  git remote get-url origin > /dev/null 2>&1 || {
+    fail "no git remote to bridge with: git -C ~/.claude-sync remote add origin <your private repo's URL>"
+    return 1
+  }
+  if crypt_on && ! crypt_unlocked; then
+    fail "this node has no git-crypt key: it would push the encrypted folders in clear (sync.sh crypt unlock <key file>)"
+    return 1
+  fi
+  mkdir -p "$TMP"
+  git_setup
+  write_stignore
+  tidy_auto quiet
+  commit "files found on $MACHINE (Syncthing)" "took in the files Syncthing brought" || return 1
+  timed "$NET_TIMEOUT" git fetch -q origin || {
+    fail "could not reach the git remote ($(git remote get-url origin | sed -E 's#://[^/@]*@#://#'))"
+    return 1
+  }
+  if has_remote_main && ! git merge-base --is-ancestor origin/main HEAD; then
+    theirs=$(git rev-parse origin/main)
+    if git merge-base --is-ancestor HEAD "$theirs"; then
+      merged=$theirs
+    else
+      tree=$(bridge_tree HEAD "$theirs")
+      case $? in
+        0) ;;
+        1)
+          fail "the same file changed through Syncthing and through git ($tree). To fix: in ~/.claude-sync run git merge origin/main, resolve, commit, then bash sync.sh bridge"
+          return 1
+          ;;
+        *)
+          fail "could not merge what the git computers pushed"
+          return 1
+          ;;
+      esac
+      merged=$(git commit-tree "$tree" -p HEAD -p "$theirs" -m "chore(sync): bridge Syncthing and git on $MACHINE") || return 1
+    fi
+    # Only the files the git side changed are written; one Syncthing changed meanwhile stops this
+    # run, and the next one commits it first.
+    git merge -q --ff-only "$merged" > /dev/null 2>&1 || {
+      say "a file Syncthing just brought is in the way of the merge; the next run takes it in first"
+      return 0
+    }
+    say "brought in what the git computers pushed"
+  fi
+  if ahead; then
+    timed "$NET_TIMEOUT" git push -q origin HEAD:main || {
+      fail "could not push to the git remote"
+      return 1
+    }
+    say "pushed for the git computers"
+  fi
+  rm -f "$STATE/error"
+}
+
 sync_once() {
   if [ -f "$STATE/log" ] && [ "$(wc -c < "$STATE/log")" -gt 200000 ]; then
     tail -n 300 "$STATE/log" > "$STATE/log.tmp" && mv "$STATE/log.tmp" "$STATE/log"
   fi
   [ "${1:-}" = force ] && MCP_NOW=1 SCAN_NOW=1
+  backup_only && return 1
   git_setup
+  if [ "$SYNC_MODE" = syncthing ]; then
+    write_stignore
+    tidy_auto quiet
+    absorb || return 1
+  fi
   catch_up || return 1
   heal_memory || return 1
   capture || return 1
   commit || return 1
-  remote_sync "${1:-}" || return 1
+  if [ "$SYNC_MODE" = git ]; then
+    remote_sync "${1:-}" || return 1
+  else
+    rm -f "$STATE/error"
+    if backup_due "${1:-}"; then
+      if (push_backup); then
+        rm -f "$STATE/backup-warn"
+      else
+        echo "the git backup failed: $(cat "$STATE/error" 2> /dev/null)" > "$STATE/backup-warn"
+        rm -f "$STATE/error"
+      fi
+    fi
+  fi
   mark_applied
   apply_local || return 1
   if [ "${1:-}" = force ]; then date +%Y-%m-%d > "$STATE/fresh-day"; fi
@@ -1544,7 +1935,7 @@ frontmatter() {
 }
 
 start() {
-  local notes="" sent="" err="" hint="" f from for st
+  local notes="" sent="" err="" hint="" clash="" f from for st
   for f in handoffs/*.md; do
     [ -f "$f" ] || continue
     from=$(frontmatter "$f" from)
@@ -1570,17 +1961,28 @@ start() {
     cp "$STATE/error" "$STATE/told"
   elif [ -f "$STATE/warn" ]; then
     err="warning: $(cat "$STATE/warn")"
-  elif crypt_locked; then
+  elif [ "$SYNC_MODE" = git ] && crypt_locked; then
     err=$(crypt_told)
+  fi
+  # Conflict copies tidy could not merge: each told once.
+  if [ "$SYNC_MODE" = syncthing ] && [ -n "$(conflict_copies | head -1)" ] && lock 0 2> /dev/null; then
+    tidy_auto quiet
+    unlock
+  fi
+  [ -f "$STATE/conflicts-told" ] || : > "$STATE/conflicts-told"
+  if [ -s "$STATE/conflicts" ] && grep -qvxF -f "$STATE/conflicts-told" "$STATE/conflicts"; then
+    cat "$STATE/conflicts" "$STATE/conflicts-told" | LC_ALL=C sort -u > "$STATE/conflicts-told.tmp" && mv "$STATE/conflicts-told.tmp" "$STATE/conflicts-told"
+    clash="Syncthing kept both sides of files changed on two computers before they met, and the sync could not merge them (show the user both versions, then run the command for the side they keep):$(awk '{ printf "\n- ~/.claude-sync/%s", $0 }' "$STATE/conflicts")
+To keep the file and drop the copy: bash ~/.claude-sync/sync.sh tidy keep <file>. To take the copy instead: bash ~/.claude-sync/sync.sh tidy take <copy>."
   fi
   rm -f "$STATE/pending"
   spawn force
-  [ -n "$notes$err" ] || return 0
-  jq -n --arg notes "$notes" --arg err "$err" --arg hint "$hint" '
+  [ -n "$notes$err$clash" ] || return 0
+  jq -n --arg notes "$notes" --arg err "$err" --arg hint "$hint" --arg clash "$clash" '
     (if $notes == "" then "" elif ($notes | startswith("Handoffs this computer sent")) then $notes
       else "Open handoff notes written on another machine. If the user wants to continue one, use the handoff skill." + $notes end) as $ctx
     | (if $err != "" then "The Claude config sync (~/.claude-sync) " + $err + (if $hint != "" then "\n" + $hint else "" end) else "" end) as $why
-    | {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: ([$ctx, $why] | map(select(. != "")) | join("\n\n"))}}
+    | {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: ([$ctx, $clash, $why] | map(select(. != "")) | join("\n\n"))}}
     + (if $err != "" then {systemMessage: ("⚠️ Claude config sync " + $err)} else {} end)'
 }
 
@@ -1588,8 +1990,14 @@ status() {
   echo "machine: $MACHINE"
   echo "dev dir: $DEV_DIR ($(repos | wc -l | tr -d ' ') repos)"
   echo "memory:  $MEMORY"
+  echo "mode:    $SYNC_MODE"
   echo "commit:  $(git log -1 --format='%h %cr: %s')"
-  echo "to push: $(git rev-list --count origin/main..HEAD 2> /dev/null || echo 'all') commit(s)"
+  if [ "$SYNC_MODE" = git ]; then
+    echo "to push: $(git rev-list --count origin/main..HEAD 2> /dev/null || echo 'all') commit(s)"
+  elif git remote get-url origin > /dev/null 2>&1; then
+    echo "backup:  origin/main $(git rev-list --count origin/main..HEAD 2> /dev/null || echo 'all') commit(s) behind this snapshot, as last fetched"
+  fi
+  if [ -s "$STATE/conflicts" ]; then echo "conflicts: $(grep -c . "$STATE/conflicts") copies left (bash ~/.claude-sync/sync.sh tidy)"; fi
   if [ -f "$STATE/error" ]; then echo "error:   $(cat "$STATE/error")"; else echo "error:   none"; fi
   if [ -f "$STATE/warn" ]; then echo "warning: $(cat "$STATE/warn")"; fi
   if crypt_on; then echo "crypt:   $(crypt_folders | tr '\n' ' ')($(crypt_unlocked && echo unlocked || echo LOCKED))"; fi
@@ -1625,8 +2033,13 @@ install() {
     fail "the repo has no config yet (run init on the machine that has it)"
     return 1
   }
+  backup_only && return 1
   backup
   git_setup
+  if [ "$SYNC_MODE" = syncthing ]; then
+    write_stignore
+    commit "files found on $MACHINE (Syncthing)" "took in the files Syncthing brought" || return 1
+  fi
   MCP_NOW=1 SCAN_NOW=1
   apply 1000000 || return 1
   mark_applied
@@ -1677,8 +2090,24 @@ case "${1:-}" in
     shift
     crypt "$@"
     ;;
+  tidy)
+    shift
+    tidy "$@"
+    ;;
+  backup)
+    VERBOSE=1
+    lock 60 && push_backup
+    ;;
+  bridge)
+    [ -t 1 ] && VERBOSE=1
+    lock 60 && bridge
+    ;;
+  stignore)
+    write_stignore
+    echo "wrote ~/.claude-sync/.stignore"
+    ;;
   *)
-    echo "usage: sync.sh start|bg|now|fresh|morning|status|install|init|crypt" >&2
+    echo "usage: sync.sh start|bg|now|fresh|morning|status|install|init|crypt|tidy|backup|bridge|stignore" >&2
     exit 2
     ;;
 esac
