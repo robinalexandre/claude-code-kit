@@ -139,5 +139,16 @@ check "a late Syncthing file is committed and pushed" 'git -C "$WORK/remote.git"
 
 check "the bridge refuses in git mode" '[[ "$(S "$HP" "$P" bridge)" == *"is for a Syncthing node"* ]]'
 
+# A git computer encrypts a folder the Syncthing side doesn't know of yet: nothing of it is
+# committed here, so nothing goes out in clear.
+S "$HP" "$P" now > /dev/null
+S "$HV" "$V" bridge > /dev/null
+printf '%s\n%s\n' '# encrypted folders (sync.sh crypt): everything below is kept by sync.sh' 'private/** filter=git-crypt diff=git-crypt' >> "$P/.gitattributes"
+git -C "$P" commit -qam "encrypt private/" && git -C "$P" push -q origin HEAD:main 2> /dev/null
+mkdir -p "$V/private" && echo "secret note" > "$V/private/n.md"
+S "$HV" "$V" bridge > /dev/null
+check "a folder the git side encrypts is never committed in clear" '! git -C "$V" cat-file -e HEAD:private/n.md 2> /dev/null && ! git -C "$WORK/remote.git" cat-file -e main:private/n.md 2> /dev/null'
+check "and the bridge says how to take the encryption in" '[[ "$(S "$HV" "$V" status)" == *"the git computers encrypt private"* ]]'
+
 echo "$fails problem(s)"
 [ "$fails" -eq 0 ]

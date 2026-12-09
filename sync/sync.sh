@@ -1848,11 +1848,18 @@ bridge() {
   git_setup
   write_stignore
   tidy_auto quiet
-  commit "files found on $MACHINE (Syncthing)" "took in the files Syncthing brought" || return 1
   timed "$NET_TIMEOUT" git fetch -q origin || {
     fail "could not reach the git remote ($(git remote get-url origin | sed -E 's#://[^/@]*@#://#'))"
     return 1
   }
+  # A git computer encrypted a folder this one does not know of yet: committing it here would
+  # push its files in clear.
+  theirs=$(LC_ALL=C comm -13 <(crypt_folders | LC_ALL=C sort -u) <(crypt_known))
+  if [ -n "$theirs" ]; then
+    fail "the git computers encrypt $(printf '%s' "$theirs" | tr '\n' ' ')which this folder does not yet; to take their encryption in: git -C ~/.claude-sync checkout origin/main -- .gitattributes, then bash sync.sh bridge"
+    return 1
+  fi
+  commit "files found on $MACHINE (Syncthing)" "took in the files Syncthing brought" || return 1
   if has_remote_main && ! git merge-base --is-ancestor origin/main HEAD; then
     theirs=$(git rev-parse origin/main)
     if git merge-base --is-ancestor HEAD "$theirs"; then

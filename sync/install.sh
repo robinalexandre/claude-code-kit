@@ -101,6 +101,11 @@ if [ -z "$(git config --local user.email || true)" ]; then
     read -r -p "Email for the sync's commits, the one you use on $host [$email]: " answer || answer=""
     email=${answer:-$email}
   fi
+  # A Syncthing folder's snapshot never leaves this computer: a placeholder identity will do.
+  if [ "$mode" = syncthing ]; then
+    name=${name:-config sync}
+    email=${email:-config-sync@localhost.invalid}
+  fi
   if [ -z "$name" ] || [ -z "$email" ]; then
     echo "Set a git name and email first: git config --global user.name / user.email" >&2
     exit 1
