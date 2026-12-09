@@ -1519,7 +1519,7 @@ replay_local() {
 }
 
 remote_sync() {
-  local before came round=0
+  local before came first="" round=0 pushed=1
   git remote get-url origin > /dev/null 2>&1 || {
     fail "this repo has no remote yet: git -C ~/.claude-sync remote add origin <your private repo's URL>"
     return 1
@@ -1537,33 +1537,39 @@ remote_sync() {
     if has_remote_main; then
       commit || return 1
       before=$(git rev-parse HEAD)
+      [ -n "$first" ] || first=$before
       replay_local || return 1
-      if [ "$(git rev-parse HEAD)" != "$before" ]; then
-        crypt_recommit || return 1
-        # The repo scan and the MCP servers cost seconds: done again only for what came in (most
-        # pulls bring reminders, handoffs or PR records).
-        came=$(git diff --name-only "$before" HEAD)
-        grep -q '^mcp/' <<< "$came" && MCP_NOW=1
-        grep -qE '^(repos|folders|memory-repos|memory-folders)/' <<< "$came" && SCAN_NOW=1
-        pull_in "$before" HEAD || return 1
-        apply_settings
-        say "applied changes from the other machine(s)"
-      fi
+      [ "$(git rev-parse HEAD)" = "$before" ] || crypt_recommit || return 1
     fi
     ahead || break
     if timed "$NET_TIMEOUT" git push -q origin HEAD:main; then
       say "pushed to the sync repo"
       break
     fi
-    # Another computer pushed while this one replayed its commits (minutes on Windows): replayed
-    # again on top of that, a few times, before the sync gives up.
+    # Another computer pushed while this one replayed its commits (minutes on Windows; a Syncthing
+    # bridge pushes every minute or two): replayed again on top of that, a few times. What came in
+    # is applied once the push is done, so the window between fetch and push stays the rebase.
     round=$((round + 1))
     [ "$round" -lt 3 ] || {
-      fail "could not push to the sync repo"
-      return 1
+      pushed=0
+      break
     }
     say "the sync repo moved meanwhile: replaying on top of it again"
   done
+  if [ -n "$first" ] && [ "$(git rev-parse HEAD)" != "$first" ]; then
+    # The repo scan and the MCP servers cost seconds: done again only for what came in (most
+    # pulls bring reminders, handoffs or PR records).
+    came=$(git diff --name-only "$first" HEAD)
+    grep -q '^mcp/' <<< "$came" && MCP_NOW=1
+    grep -qE '^(repos|folders|memory-repos|memory-folders)/' <<< "$came" && SCAN_NOW=1
+    pull_in "$first" HEAD || return 1
+    apply_settings
+    say "applied changes from the other machine(s)"
+  fi
+  [ "$pushed" -eq 1 ] || {
+    fail "could not push to the sync repo"
+    return 1
+  }
   rm -f "$STATE/error"
 }
 
