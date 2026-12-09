@@ -33,19 +33,30 @@ PENDING_MIN=15
 # Each run keeps its scratch files apart: two runs sharing one would write a file's content into
 # another file.
 TMP="$STATE/tmp/$$"
-# The lock holds the pid of the run that owns it, which a run can keep longer than a few minutes
-# (Windows, with its retries). It is taken over only once that run is gone, or after LOCK_MAX_MIN in
-# case its pid was reused; a lock without a pid (from an older sync.sh) after 3 minutes.
+# The lock holds the pid of the run that owns it, which a run can keep long (Windows: a rebase that
+# decrypts file by file, with its retries, lasts more than half an hour). It is taken over once that
+# run is gone; past LOCK_MAX_MIN, also when its pid now runs something else than a sync (reused);
+# past LOCK_HUNG_MIN in any case. A lock without a pid (from an older sync.sh) after 3 minutes.
+# Taken over from a run still going, two syncs ran together and broke each other's rebase.
 LOCK_MAX_MIN=30
+LOCK_HUNG_MIN=240
 
 lock_stale() {
-  local pid
+  local pid cmd
   pid=$(cat "$STATE/lock/pid" 2> /dev/null)
   if [ -z "$pid" ]; then
     [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +3 2> /dev/null)" ]
-  else
-    ! kill -0 "$pid" 2> /dev/null || [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +"$LOCK_MAX_MIN" 2> /dev/null)" ]
+    return
   fi
+  kill -0 "$pid" 2> /dev/null || return 0
+  [ -z "$(find "$STATE/lock" -maxdepth 0 -mmin +"$LOCK_HUNG_MIN" 2> /dev/null)" ] || return 0
+  [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +"$LOCK_MAX_MIN" 2> /dev/null)" ] || return 1
+  if [ -r "/proc/$pid/cmdline" ]; then
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline")
+  else
+    cmd=$(ps -p "$pid" -o command= 2> /dev/null)
+  fi
+  [ -n "$cmd" ] && [[ $cmd != *sync.sh* ]] && [[ $cmd != *.state/run-*.sh* ]]
 }
 
 spawn() {
@@ -1371,15 +1382,17 @@ git_setup() {
 # meanwhile, and git then stops on a modify/delete conflict the JSON merge driver never sees. There
 # the deletion wins for an active record (bringing it back would watch the PR twice), and the record
 # left is kept in done/ (the next prune drops it if it is old). Any other conflict still stops the
-# rebase.
+# rebase. It reads and updates its caller's $out, git's output from the last step.
 rebase_resolve() {
   local f stages rounds=0
-  while [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; do
+  while rebasing; do
     rounds=$((rounds + 1))
     [ "$rounds" -le 200 ] || return 1
-    f=$(git diff --name-only --diff-filter=U)
-    [ -n "$f" ] || return 1
+    if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+      set_aside "$out" || return 1
+    fi
     while IFS= read -r f; do
+      [ -n "$f" ] || continue
       case "$f" in pr-watch/*) ;; *) return 1 ;; esac
       stages=$(git ls-files -u -- "$f" | awk '{ printf "%s", $3 }')
       case "$stages" in 12 | 13) ;; *) return 1 ;; esac
@@ -1389,14 +1402,124 @@ rebase_resolve() {
         git rm -q -- "$f" > /dev/null || return 1
       fi
     done < <(git diff --name-only --diff-filter=U)
-    GIT_EDITOR=true git rebase --continue > /dev/null 2>&1 ||
-      [ -n "$(git diff --name-only --diff-filter=U)" ] || return 1
+    out=$(GIT_EDITOR=true git rebase --continue 2>&1)
   done
   [ "$rounds" -gt 0 ]
 }
 
+rebasing() { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }
+
+# pr-watch, handoffs and reminders write straight into this repo, also while a rebase runs (minutes
+# on Windows, where git-crypt decrypts file by file). A step then stops on a file of theirs in its
+# way, which git lists in OUT one a line after a tab. set_aside OUT moves those files to
+# $TMP/aside, put_back brings them back once the rebase is over: they are the newest.
+set_aside() {
+  local files
+  files=$(printf '%s\n' "$1" | grep $'^\t' | cut -c2-)
+  [ -n "$files" ] && aside "$files"
+}
+
+# aside FILES: moves FILES (one a line) to $TMP/aside, a deleted one noted as such.
+aside() {
+  local f n=0
+  mkdir -p "$TMP/aside" || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -e "$f" ]; then
+      mkdir -p "$TMP/aside/$(dirname "$f")" && cp -p "$f" "$TMP/aside/$f" || return 1
+    else
+      printf '%s\n' "$f" >> "$TMP/aside.deleted"
+    fi
+    if git ls-files --error-unmatch -- "$f" > /dev/null 2>&1; then
+      git checkout -q -- "$f" || return 1
+    else
+      rm -f -- "$f"
+    fi
+    n=$((n + 1))
+  done <<< "$1"
+  [ "$n" -eq 0 ] || log "set aside during the rebase: $n file(s) written meanwhile"
+}
+
+put_back() {
+  local f
+  if [ -d "$TMP/aside" ]; then
+    while IFS= read -r f; do
+      f=${f#./}
+      mkdir -p "$(dirname "$f")" && cp -p "$TMP/aside/$f" "$f"
+    done < <(cd "$TMP/aside" && find . -type f)
+  fi
+  if [ -f "$TMP/aside.deleted" ]; then
+    while IFS= read -r f; do rm -f -- "$f"; done < "$TMP/aside.deleted"
+  fi
+  rm -rf "$TMP/aside" "$TMP/aside.deleted"
+}
+
+# A sync killed in the middle of its rebase (Git Bash out of processes, a timeout) leaves the rebase
+# there, with an index.lock at times, and every later rebase refuses to start; a commit made on top
+# of it is lost when it is aborted. The sync marks the rebases it starts: one of its own left
+# behind is aborted, which brings the branch back as it was, and what was written since it
+# stopped is set aside first and put back after. A rebase the user started is theirs to finish.
+recover_rebase() {
+  local lock
+  rebasing || {
+    rm -f "$STATE/rebasing"
+    return 0
+  }
+  if [ ! -f "$STATE/rebasing" ] || [ -n "$(git diff --name-only --diff-filter=U 2> /dev/null)" ]; then
+    fail "a rebase is in progress in ~/.claude-sync: finish it (git rebase --continue) or drop it (git rebase --abort), then bash sync.sh now"
+    return 1
+  fi
+  lock=$(git rev-parse --git-path index.lock)
+  if [ -e "$lock" ]; then
+    [ -n "$(find "$lock" -mmin +10 2> /dev/null)" ] || {
+      fail "a stopped sync's rebase still holds .git/index.lock; the sync clears it once it is 10 minutes old"
+      return 1
+    }
+    rm -f "$lock"
+  fi
+  aside "$({ git diff --name-only HEAD && git ls-files --others --exclude-standard; } | sort -u)" &&
+    git rebase --abort > /dev/null 2>&1 || {
+    put_back
+    fail "could not clear a rebase a stopped sync left behind: in ~/.claude-sync run git rebase --abort, then bash sync.sh now"
+    return 1
+  }
+  put_back
+  rm -f "$STATE/rebasing"
+  say "cleared a rebase a stopped sync left behind"
+}
+
+# replay_local: replays this machine's commits on origin/main. A file written since the last commit
+# that is in the way of the first checkout is set aside, and the rebase started again.
+replay_local() {
+  local out conflicts why
+  : > "$STATE/rebasing"
+  if ! out=$(git rebase -q origin/main 2>&1); then
+    if ! rebasing && set_aside "$out"; then
+      out=$(git rebase -q origin/main 2>&1) || rebase_resolve
+    else
+      rebase_resolve
+    fi || {
+      conflicts=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+      printf '%s\n' "$out" | grep -v '^ *$' | sed 's/^/  git: /' >> "$STATE/log"
+      git rebase --abort > /dev/null 2>&1
+      put_back
+      rebasing || rm -f "$STATE/rebasing"
+      if [ -n "$conflicts" ]; then
+        fail "the same file changed here and on another machine (${conflicts% }). To fix: in ~/.claude-sync run git rebase origin/main, resolve, git rebase --continue, then bash sync.sh install"
+      else
+        why=$(printf '%s\n' "$out" | grep -E '^(error|fatal):' | head -1)
+        [ -n "$why" ] || why=$(printf '%s\n' "$out" | grep -v '^ *$' | tail -1)
+        fail "could not replay this machine's changes on top of the other machines' (not a conflict): $why"
+      fi
+      return 1
+    }
+  fi
+  put_back
+  rm -f "$STATE/rebasing"
+}
+
 remote_sync() {
-  local before came out conflicts
+  local before came first="" round=0 pushed=1
   git remote get-url origin > /dev/null 2>&1 || {
     fail "this repo has no remote yet: git -C ~/.claude-sync remote add origin <your private repo's URL>"
     return 1
@@ -1405,42 +1528,48 @@ remote_sync() {
     [ -z "$(find "$STATE/fetched" -mmin +"$FETCH_EVERY_MIN" 2> /dev/null)" ]; then
     return 0
   fi
-  timed "$NET_TIMEOUT" git fetch -q origin || {
-    fail "could not reach the sync repo ($(git remote get-url origin | sed -E 's#://[^/@]*@#://#'))"
-    return 1
-  }
-  touch "$STATE/fetched"
-  if has_remote_main; then
-    before=$(git rev-parse HEAD)
-    if ! out=$(git rebase -q origin/main 2>&1) && ! rebase_resolve; then
-      conflicts=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
-      git rebase --abort > /dev/null 2>&1
-      if [ -n "$conflicts" ]; then
-        fail "the same file changed here and on another machine (${conflicts% }). To fix: in ~/.claude-sync run git rebase origin/main, resolve, git rebase --continue, then bash sync.sh install"
-      else
-        fail "could not replay this machine's changes on top of the other machines' (not a conflict): $(printf '%s\n' "$out" | grep -v '^ *$' | tail -1)"
-      fi
-      return 1
-    fi
-    if [ "$(git rev-parse HEAD)" != "$before" ]; then
-      crypt_recommit || return 1
-      # The repo scan and the MCP servers cost seconds: done again only for what came in (most
-      # pulls bring reminders, handoffs or PR records).
-      came=$(git diff --name-only "$before" HEAD)
-      grep -q '^mcp/' <<< "$came" && MCP_NOW=1
-      grep -qE '^(repos|folders|memory-repos|memory-folders)/' <<< "$came" && SCAN_NOW=1
-      pull_in "$before" HEAD || return 1
-      apply_settings
-      say "applied changes from the other machine(s)"
-    fi
-  fi
-  if ahead; then
-    timed "$NET_TIMEOUT" git push -q origin HEAD:main || {
-      fail "could not push to the sync repo"
+  while :; do
+    timed "$NET_TIMEOUT" git fetch -q origin || {
+      fail "could not reach the sync repo ($(git remote get-url origin | sed -E 's#://[^/@]*@#://#'))"
       return 1
     }
-    say "pushed to the sync repo"
+    touch "$STATE/fetched"
+    if has_remote_main; then
+      commit || return 1
+      before=$(git rev-parse HEAD)
+      [ -n "$first" ] || first=$before
+      replay_local || return 1
+      [ "$(git rev-parse HEAD)" = "$before" ] || crypt_recommit || return 1
+    fi
+    ahead || break
+    if timed "$NET_TIMEOUT" git push -q origin HEAD:main; then
+      say "pushed to the sync repo"
+      break
+    fi
+    # Another computer pushed while this one replayed its commits (minutes on Windows; a Syncthing
+    # bridge pushes every minute or two): replayed again on top of that, a few times. What came in
+    # is applied once the push is done, so the window between fetch and push stays the rebase.
+    round=$((round + 1))
+    [ "$round" -lt 3 ] || {
+      pushed=0
+      break
+    }
+    say "the sync repo moved meanwhile: replaying on top of it again"
+  done
+  if [ -n "$first" ] && [ "$(git rev-parse HEAD)" != "$first" ]; then
+    # The repo scan and the MCP servers cost seconds: done again only for what came in (most
+    # pulls bring reminders, handoffs or PR records).
+    came=$(git diff --name-only "$first" HEAD)
+    grep -q '^mcp/' <<< "$came" && MCP_NOW=1
+    grep -qE '^(repos|folders|memory-repos|memory-folders)/' <<< "$came" && SCAN_NOW=1
+    pull_in "$first" HEAD || return 1
+    apply_settings
+    say "applied changes from the other machine(s)"
   fi
+  [ "$pushed" -eq 1 ] || {
+    fail "could not push to the sync repo"
+    return 1
+  }
   rm -f "$STATE/error"
 }
 
@@ -1911,6 +2040,7 @@ sync_once() {
   [ "${1:-}" = force ] && MCP_NOW=1 SCAN_NOW=1
   backup_only && return 1
   git_setup
+  recover_rebase || return 1
   if [ "$SYNC_MODE" = syncthing ]; then
     write_stignore
     tidy_auto quiet

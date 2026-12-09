@@ -33,10 +33,11 @@ git init -q --bare "$T/remote.git"
 git -C "$S" init -q -b main && git -C "$S" add -A && git -C "$S" commit -q -m first
 git -C "$S" remote add origin "$T/remote.git"
 sync() { bash "$S/sync.sh" "$@" < /dev/null > "$T/out" 2>&1; }
-# A lock made 10 minutes ago, owned by PID.
+# A lock made MINUTES ago (10 by default), owned by PID.
 old_lock() {
+  local m=${2:-10}
   rm -rf "$S/.state/lock" && mkdir -p "$S/.state/lock" && echo "$1" > "$S/.state/lock/pid"
-  touch -t "$(date -d '-10 minutes' +%Y%m%d%H%M 2> /dev/null || date -v-10M +%Y%m%d%H%M)" "$S/.state/lock"
+  touch -t "$(date -d "-$m minutes" +%Y%m%d%H%M 2> /dev/null || date -v-"$m"M +%Y%m%d%H%M)" "$S/.state/lock"
 }
 
 sync now
@@ -51,6 +52,20 @@ echo "# changed" > "$HOME/.claude/CLAUDE.md"
 sync now
 check "a lock 10 minutes old whose run goes on is kept" 'grep -q "another sync is running" "$S/.state/log" && ! grep -q "pushed" "$S/.state/log"'
 check "and left as it was" '[ "$(cat "$S/.state/lock/pid")" = "$alive" ]'
+
+# A sync still going after 40 minutes keeps its lock; a pid that now runs something else does not.
+bash -c 'sleep 600; :' "$S/.state/run-1.sh" &
+syncing=$!
+old_lock "$syncing" 40
+: > "$S/.state/log"
+sync now
+check "a lock 40 minutes old whose sync goes on is kept" 'grep -q "another sync is running" "$S/.state/log" && [ "$(cat "$S/.state/lock/pid")" = "$syncing" ]'
+kill "$syncing" 2> /dev/null
+old_lock "$alive" 40
+echo "# changed for the reused pid" > "$HOME/.claude/CLAUDE.md"
+: > "$S/.state/log"
+sync now
+check "a lock 40 minutes old whose pid runs something else is taken over" 'grep -q "pushed to the sync repo" "$S/.state/log"'
 
 bash -c 'exit 0' &
 dead=$!
