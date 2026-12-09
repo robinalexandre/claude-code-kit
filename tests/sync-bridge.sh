@@ -150,6 +150,12 @@ mkdir -p "$V/private" && echo "secret note" > "$V/private/n.md"
 S "$HV" "$V" bridge > /dev/null
 check "a folder the git side encrypts is never committed in clear" '! git -C "$V" cat-file -e HEAD:private/n.md 2> /dev/null && ! git -C "$WORK/remote.git" cat-file -e main:private/n.md 2> /dev/null'
 check "and the bridge says how to take the encryption in" '[[ "$(S "$HV" "$V" status)" == *"the git computers encrypt private"* ]]'
+if [ "$fails" -gt 0 ]; then
+  echo "--- debug: origin/main's .gitattributes as the bridge sees it"
+  git -C "$V" show origin/main:.gitattributes | tail -3 | od -c | tail -6
+  echo "--- debug: the bridge's status and log"
+  S "$HV" "$V" status | tail -8
+fi
 
 echo "$fails problem(s)"
 [ "$fails" -eq 0 ]
