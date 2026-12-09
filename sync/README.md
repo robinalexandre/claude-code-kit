@@ -1,6 +1,6 @@
 # Claude Code config sync
 
-Keeps your global Claude Code config the same on every computer through a private git repo of your own (GitHub, GitLab, Azure DevOps, any host), and carries handoff notes between them. macOS, Linux and Windows (Git Bash).
+Keeps your global Claude Code config the same on every computer through a private git repo of your own (GitHub, GitLab, Azure DevOps, any host) or through [Syncthing](#syncthing-instead-of-a-git-host), and carries handoff notes between them. macOS, Linux and Windows (Git Bash).
 
 ## What syncs
 
@@ -132,6 +132,31 @@ bash ~/.claude-sync/sync.sh crypt status
 
 The config-sync setup offers it on the first computer, and asks for the key file on the next ones. The encrypted folders are listed at the end of `.gitattributes`, after a marker line the engine's updates keep. A computer without the key (or without git-crypt) is *locked*: it sees ciphertext there, so the sync leaves those folders alone (nothing applied to `~/.claude`, nothing added from there, which git would commit in clear) and the session starts with a line saying so. A file that holds ciphertext instead of its content (an older engine wrote it in your memory, or git-crypt's checkout stopped partway) is never shared nor committed, which would encrypt it twice, and gets its clear version back once the computer is unlocked. Earlier commits still hold the files in clear: rewrite the history if that matters to you. A program that reads the repo through the host's API (not through git) has to encrypt and decrypt the format itself; the key file gives it everything it needs.
 
+## Syncthing instead of a git host
+
+`machines/<computer>.json` holds `"syncMode": "syncthing"` or `"syncMode": "git"`. The setup asks: **syncthing** (its default), **both** (Syncthing, plus a git backup pushed from that computer), or **git** (for a computer where Syncthing can't run, such as a work computer whose IT policy forbids it). A machine file without `syncMode` stays in git mode, so the computers set up before Syncthing keep working as they did.
+
+In syncthing mode, [Syncthing](https://syncthing.net) carries `~/.claude-sync` between your computers, in seconds and without a git host. Every computer still runs the same sync (session start, after each reply, the panes' poll, the morning run): it commits the folder as Syncthing left it to a local git snapshot, applies to `~/.claude` what the other computers changed since its last run (exactly like a pull would), then saves its own changes into the folder, which Syncthing carries on. Nothing pulls from or pushes to a remote, except the backup:
+
+- **Git as a backup only (both).** One place keeps the history: the computer whose machine file says `"gitBackup": true` pushes its snapshot from its own syncs (at most every 30 minutes, and at each session start and morning run), or an always-on node runs `bash ~/.claude-sync/sync.sh backup` on a schedule (cron, Task Scheduler). It never pulls: if something else pushed to the repo, the backup stops and says so, since git is then a second sync path. Exactly one place may push. A node that only keeps the backup (no Claude Code there) gets `"backupOnly": true` in its machine file, so a sync started there by mistake refuses to touch anything. With encrypted folders, that place must have the git-crypt key: the backup refuses to push otherwise.
+- **A computer that can only use git (bridge).** When one computer can't run Syncthing (a work computer whose IT policy forbids it), it stays in git mode, and an always-on Syncthing node of yours bridges the two: its machine file says `"syncMode": "syncthing", "backupOnly": true`, its folder is a clone of the git repo (unlocked with the git-crypt key when folders are encrypted) that Syncthing also shares, and it runs `bash ~/.claude-sync/sync.sh bridge` every minute (cron, a systemd timer, a container loop). Each run commits what Syncthing brought, merges what the git computers pushed, moves the folder forward to that merge (Syncthing carries it to the others) and pushes it (the git computers pull it). The merge is computed apart from the folder, so Syncthing never carries a half-merged file; when the same file changed on both sides it stops and says which. The bridge takes the place of the backup: git computers and the bridge all push, so no `gitBackup` computer.
+- **What stays on each computer.** `sync.sh stignore` writes `.stignore`, which Syncthing reads: `.git` (each computer has its own snapshot), `.state`, `.machine`, half-written files and tidy's `.bak` copies. **Write it before you add the folder in Syncthing on a computer**, or that computer's `.git` would be sent to the others. Each sync writes it again.
+- **Encryption.** Syncthing encrypts the connections; the files arrive in clear on each of your devices, whatever git-crypt does in the git backup. A Syncthing node you don't trust (a rented server you only use as an always-on relay) can be added as an *untrusted* device with a folder password: it then stores ciphertext only. Don't give it that role if it must read the folder.
+- **Conflicts.** A file changed on two computers before they met comes back as two files: the newer one under its name, the other as `NAME.sync-conflict-<date>-<time>-<device>.EXT`. Each sync (and `bash ~/.claude-sync/sync.sh tidy`) merges what is safe: a note (a Markdown file in `memory/`, `memory-repos/`, `memory-folders/` or `knowledge/`, or one matching a pattern of `"notes"` in the repo's `sync.json`, e.g. `{"notes": ["assistant/facts/*.md"]}`; never a reminder or handoff, whose front matter must stay single) keeps both texts (through the snapshot's version when there is one, so shared lines stay once); a JSON file keeps the newer side and the other as `FILE.bak` on that computer; a copy identical to the file goes. The rest (a skill, a script, a reminder…) is listed once at the next session start, with the command: `sync.sh tidy keep <file>` keeps the file and drops the copies, `sync.sh tidy take <copy>` takes the copy instead. A conflict copy is never applied to `~/.claude` nor committed.
+- **A change arriving mid-sync.** If Syncthing writes a file of `claude/` or `memory/` while a sync runs, that sync leaves it for the next one rather than overwrite or delete it.
+
+### Moving from git to Syncthing
+
+1. On every computer: `bash ~/.claude-sync/sync.sh now`, so they all hold the same commit, then stop what writes to the repo through the host (an agent using its API, another clone).
+2. Install Syncthing on each computer and run it as your user's background service (macOS: `brew install syncthing && brew services start syncthing`; Linux: your package manager, then `systemctl --user enable --now syncthing`; Windows: the portable zip from syncthing.net, or `winget install Syncthing.Syncthing`, started at logon by a Task Scheduler task, no admin rights needed).
+3. On each computer: `bash ~/.claude-sync/sync.sh stignore`, then set `"syncMode": "syncthing"` in every `machines/*.json` (and `"gitBackup": true` on the one backup computer).
+4. Pair the devices in Syncthing and share `~/.claude-sync` with the same folder ID everywhere. Since the folders hold the same files, nothing conflicts.
+5. Run `bash ~/.claude-sync/sync.sh now` on each computer and check `bash ~/.claude-sync/sync.sh status` (`mode: syncthing`).
+
+A new computer: write `.stignore` in an empty `~/.claude-sync` (the lines above), add the folder in Syncthing, wait for it to fill, then run `bash ~/.claude-sync/install.sh`: it gives the folder its local snapshot and sets the computer's mode to syncthing.
+
+**Reaching a node through a firewall that only lets HTTPS out.** Syncthing's TLS sends no server name (SNI) but always offers the ALPN protocol `bep/1.0`. Behind Traefik v3, a TCP router `HostSNI(\`*\`) && ALPN(\`bep/1.0\`)` with TLS passthrough on the HTTPS entry point sends Syncthing to the node while every website keeps its own routers; the computers then use `tcp://<host>:443` as that device's address. A network that forces an HTTP proxy with TLS inspection breaks it (Syncthing can't use an HTTP proxy for its connections): there, tunnel to the node over a WebSocket instead.
+
 ## Handoff
 
 Install the `handoff` skill from this kit (`skills/handoff`). At the end of a session: "write a handoff". On the other computer: "pick up the handoff".
@@ -144,5 +169,9 @@ bash ~/.claude-sync/sync.sh status   # computer, last commit, last error, encryp
 bash ~/.claude-sync/sync.sh pause    # no sync on this computer until resume (say why: pause <reason>)
 bash ~/.claude-sync/sync.sh resume
 bash ~/.claude-sync/sync.sh crypt    # encrypted folders: status | on <folder>… | export <key file> | unlock <key file>
+bash ~/.claude-sync/sync.sh tidy     # syncthing mode: merges conflict copies, lists the rest (list | keep <file> | take <copy>)
+bash ~/.claude-sync/sync.sh backup   # syncthing mode: commits the folder and pushes it as the git backup
+bash ~/.claude-sync/sync.sh bridge   # syncthing mode, always-on node: carries changes both ways with the git computers
+bash ~/.claude-sync/sync.sh stignore # syncthing mode: writes .stignore
 bash ~/.claude-sync/inventory.sh show   # what every computer runs
 ```

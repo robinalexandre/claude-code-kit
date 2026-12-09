@@ -35,6 +35,13 @@ case "$(uname -s)" in
   *) home=$HOME ;;
 esac
 
+# A folder Syncthing brought has no .git: it gets a local one, the sync's own snapshot (syncthing
+# mode). A clone has an origin and syncs through it (git mode).
+if [ ! -d .git ]; then
+  git init -q -b main 2> /dev/null || { git init -q && git symbolic-ref HEAD refs/heads/main; }
+fi
+mode=git
+git remote get-url origin > /dev/null 2>&1 || mode=syncthing
 git config core.autocrlf false
 
 # The computer's name picks its machines/<name>.json and names it everywhere in the sync (reports,
@@ -94,6 +101,11 @@ if [ -z "$(git config --local user.email || true)" ]; then
     read -r -p "Email for the sync's commits, the one you use on $host [$email]: " answer || answer=""
     email=${answer:-$email}
   fi
+  # A Syncthing folder's snapshot never leaves this computer: a placeholder identity will do.
+  if [ "$mode" = syncthing ]; then
+    name=${name:-config sync}
+    email=${email:-config-sync@localhost.invalid}
+  fi
   if [ -z "$name" ] || [ -z "$email" ]; then
     echo "Set a git name and email first: git config --global user.name / user.email" >&2
     exit 1
@@ -104,8 +116,8 @@ fi
 
 if [ ! -f "machines/$machine.json" ]; then
   mkdir -p machines
-  printf '{\n  "devDir": "~/dev",\n  "exclude": [],\n  "settings": {}\n}\n' > "machines/$machine.json"
-  echo "Created machines/$machine.json for this computer."
+  printf '{\n  "devDir": "~/dev",\n  "syncMode": "%s",\n  "exclude": [],\n  "settings": {}\n}\n' "$mode" > "machines/$machine.json"
+  echo "Created machines/$machine.json for this computer ($mode mode)."
 fi
 
 current=$(jq -r '.devDir // "~/dev"' "machines/$machine.json")

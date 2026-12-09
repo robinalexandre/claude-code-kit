@@ -7,3 +7,10 @@
 # Half-written files (written to <file>.tmp, then moved): a sync between the two commits them.
 *.tmp
 *.stackdump
+# Syncthing mode: its own files, the conflict copies until sync.sh tidy resolves them, and the
+# .bak copies tidy keeps on the computer that tidied.
+.stignore
+.stfolder/
+.stversions/
+*.sync-conflict-*
+*.bak
