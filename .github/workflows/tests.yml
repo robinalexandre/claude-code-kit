@@ -104,6 +104,8 @@ jobs:
         run: |
           bash tests/sync-syncthing.sh
           bash tests/sync-bridge.sh
+      - name: The sync's rebase, with files written meanwhile and runs stopped halfway
+        run: bash tests/sync-rebase-recover.sh
       - name: The lock folders, even where mkdir is not atomic
         run: bash tests/locks.sh
       # The template is a GitHub workflow: it runs on Linux runners, so it is tested where bash and jq match them.
