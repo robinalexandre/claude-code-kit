@@ -181,6 +181,20 @@
       "who": "Anyone with several sessions in terminal tabs."
     },
     {
+      "name": "lineup-sessions",
+      "kind": "hook",
+      "group": "dev",
+      "tools": [
+        "jq",
+        "curl"
+      ],
+      "setup": "hooks/setup/lineup-sessions.sh",
+      "what": "Fetches Lineup's session uploader and runner from its latest release, pairs this computer with your Lineup server and adds their hooks: your sessions show in the Lineup app, which can also start and drive them.",
+      "why": "You follow and answer your coding sessions from your phone, and the scripts stay the ones Lineup tests and ships.",
+      "when": "Each session start, stop and turn, sent in the background.",
+      "who": "Anyone running a Lineup server."
+    },
+    {
       "name": "nocturne-notify",
       "kind": "hook",
       "group": "base",
