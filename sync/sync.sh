@@ -251,6 +251,8 @@ case "$SYNC_MODE" in
 esac
 EXCLUDES=$(jq -r '.exclude[]?' "$MCONF")
 MCP_EXCLUDE=$(jq -c '.mcpExclude // []' "$MCONF")
+LOCAL_COMMANDS=$(jq -c '[.localCommands[]? | strings | select(. != "")]' sync.json 2> /dev/null)
+LOCAL_COMMANDS=${LOCAL_COMMANDS:-[]}
 DEV_DIR=$(jq -r '.devDir // "~/dev"' "$MCONF")
 DEV_DIR=${DEV_DIR/#\~/$HOME}
 # memory_dir DIR: where Claude Code keeps the memory of sessions started in DIR.
@@ -288,6 +290,29 @@ def unmerge($o; $old):
   elif type == "array" and ($o | type) == "array" then
     map(. as $x | select((any($o[]; . == $x) | not) or ($old | type == "array" and any(.[]; . == $x))))
   else . end;
+# sync.json "localCommands": a hook or a status line whose command contains one of these belongs to
+# a tool that installs it on each computer by itself. drop_local leaves it out of what is shared
+# (the status line the others share stays), keep_local puts back the ones this computer has.
+def is_local($l): type == "string" and (. as $s | any($l[]; . as $p | $s | contains($p)));
+def pick_hooks(f):
+  if (.hooks | type) == "object" then
+    .hooks |= (map_values(if type == "array" then
+        map(if (at("hooks") | type) == "array" then .hooks |= map(select(f)) else . end | select(at("hooks") != []))
+      else . end) | with_entries(select(.value != [])))
+  else . end;
+def drop_local($l; $old):
+  if $l == [] then . else
+    pick_hooks(at("command") | is_local($l) | not)
+    | if (at("statusLine") | at("command") | is_local($l)) then
+        ($old | at("statusLine")) as $s | if $s == null then del(.statusLine) else .statusLine = $s end
+      else . end
+  end;
+def keep_local($l; $loc):
+  if $l == [] or ($loc | type) != "object" then . else
+    reduce ($loc | pick_hooks(at("command") | is_local($l)) | .hooks // {} | to_entries[]) as $e (.;
+      .hooks[$e.key] = ((.hooks[$e.key] // []) | . + ($e.value - .)))
+    | if ($loc | at("statusLine") | at("command") | is_local($l)) then .statusLine = $loc.statusLine else . end
+  end;
 def render($h): walk(if type == "string" then split("__HOME__") | join($h) else . end);
 def unrender($h): walk(if type == "string" then split($h) | join("__HOME__") else . end);
 def secret_name: test("key|token|secret|pass|pwd|auth|cred|cookie|session|private"; "i");
@@ -547,8 +572,8 @@ replace_json() {
 # settings_view OLD: ~/.claude/settings.json as it would be shared, OLD being the shared file it
 # would replace.
 settings_view() {
-  jq --arg h "$HOME_FWD" --slurpfile m "$MCONF" --slurpfile old "$1" \
-    "$JQ_LIB del(.env.CLAUDE_DEV_ROOT) | if .env == {} then del(.env) else . end | unrender(\$h) | unmerge(\$m[0].settings // {}; \$old[0]) | redact_settings" \
+  jq --arg h "$HOME_FWD" --argjson l "$LOCAL_COMMANDS" --slurpfile m "$MCONF" --slurpfile old "$1" \
+    "$JQ_LIB del(.env.CLAUDE_DEV_ROOT) | if .env == {} then del(.env) else . end | unrender(\$h) | drop_local(\$l; \$old[0]) | unmerge(\$m[0].settings // {}; \$old[0]) | redact_settings" \
     "$CLAUDE/settings.json"
 }
 
@@ -565,8 +590,8 @@ capture_settings() {
 apply_settings() {
   local loc=/dev/null
   jq empty "$CLAUDE/settings.json" > /dev/null 2>&1 && loc="$CLAUDE/settings.json"
-  jq -n --arg h "$HOME_FWD" --arg dev "$DEV_DIR" --slurpfile s settings.shared.json --slurpfile m "$MCONF" --slurpfile loc "$loc" \
-    "$JQ_LIB \$s[0] | merge(\$m[0].settings // {}) | fill_any(\$loc[0] | unrender(\$h)) | render(\$h) | .env.CLAUDE_DEV_ROOT = \$dev" \
+  jq -n --arg h "$HOME_FWD" --arg dev "$DEV_DIR" --argjson l "$LOCAL_COMMANDS" --slurpfile s settings.shared.json --slurpfile m "$MCONF" --slurpfile loc "$loc" \
+    "$JQ_LIB \$s[0] | merge(\$m[0].settings // {}) | fill_any(\$loc[0] | unrender(\$h)) | drop_local(\$l; null) | keep_local(\$l; \$loc[0] | unrender(\$h)) | render(\$h) | .env.CLAUDE_DEV_ROOT = \$dev" \
     > "$TMP/settings.json" || {
     fail "could not build settings.json"
     return 1

@@ -103,6 +103,12 @@ On a work computer with a GitHub repo, sign in with a [fine-grained token](https
 
 Edits to `~/.claude/settings.json` (from `/config`, permission prompts, by hand) are saved to `settings.shared.json`, so they reach every computer. To keep one on a single computer, move it to that computer's file. Paths under the home folder are stored as `__HOME__`.
 
+Some tools install their own hooks or status line on each computer, with that computer's interpreter (`py -3` on Windows, `python3` elsewhere): shared, they fail on the others (exit 127). List a part of their command in `sync.json`, at the root of `~/.claude-sync` and the same for every computer: those hooks and that status line are then never shared nor removed, each computer keeps its own. Add the tool's files to each computer's `exclude` too.
+
+```json
+{ "localCommands": ["hooks/some-tool.py"] }
+```
+
 ## What each computer runs
 
 Every sync (at most every 30 minutes) writes `inventory/<computer>.json` in the repo: the system and its version, the architecture, Claude Code, git, node, jq, gh, python and bash versions, the plugins and mods installed with their versions, each kit cloned in the dev folder (any repo with a `.claude-plugin/marketplace.json` or a kit's `parts.json`: branch, last commit, how far from its upstream, files changed) and the last sync commit. It also holds the [claude-code-kit](../README.md) parts the installer put there and the answers that computer gave the kit's questions (never a secret), so a new computer can be set up like it. So any computer can tell what the others run and when each last synced:
