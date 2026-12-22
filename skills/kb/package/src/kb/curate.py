@@ -138,8 +138,8 @@ class ApiRunner:
     URL = "https://api.anthropic.com/v1/messages"
     # Claude Code's short names, as on the subscription; any other name is a model id.
     MODELS = {
-        "sonnet": "claude-sonnet-5-5",
-        "opus": "claude-opus-5-5",
+        "sonnet": "claude-sonnet-5-6",
+        "opus": "claude-opus-5-6",
         "haiku": "claude-haiku-5-5",
     }
 

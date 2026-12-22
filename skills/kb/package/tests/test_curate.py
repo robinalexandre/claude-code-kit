@@ -340,7 +340,7 @@ def test_the_engine_setting_picks_the_subscription_or_the_api(monkeypatch):
     monkeypatch.setenv("KB_ANTHROPIC_API_KEY", "sk-kb")
     runner = runner_from_env("opus")
     assert isinstance(runner, ApiRunner) and runner.api_key == "sk-kb"
-    assert runner.model == "claude-opus-5-5"
+    assert runner.model == "claude-opus-5-6"
     assert ApiRunner("k", "claude-some-model").model == "claude-some-model"
     monkeypatch.setenv("KB_CURATE_ENGINE", "cloud")
     with pytest.raises(ValueError, match='"subscription" or "api"'):
@@ -366,5 +366,5 @@ def test_the_api_runner_sends_one_call_and_returns_the_text(monkeypatch):
     assert ApiRunner("sk-test", "sonnet")("You curate.", "The day.") == "[]"
     [(request, body)] = sent
     assert request.get_header("X-api-key") == "sk-test"
-    assert body["model"] == "claude-sonnet-5-5" and body["system"] == "You curate."
+    assert body["model"] == "claude-sonnet-5-6" and body["system"] == "You curate."
     assert body["messages"] == [{"role": "user", "content": "The day."}]
