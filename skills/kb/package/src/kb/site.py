@@ -2,7 +2,8 @@
 
 The page holds the notes themselves, decrypted: it is written next to the index, on this
 computer only, never in the notes folder the sync shares. Nothing in it loads from the
-network, and every note is escaped before it is shown: a note of trust ``third-party``
+network, the pictures of the notes are read from the notes folder by the browser itself, and
+every note is escaped before it is shown: a note of trust ``third-party``
 repeats what a web page or a mail said and may hold anything.
 """
 
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from kb.graph import SIMILAR_MIN, Finding, Pair
+from kb.media import examine, root_of
 from kb.notes import Note
 
 PLACEHOLDER = "/*KB_DATA*/null"
@@ -50,6 +52,7 @@ def site_data(
                 "expired": bool(note.valid_until and note.valid_until[:10] < today.isoformat()),
                 "source": note.source,
                 "path": _relative(note.path, roots),
+                "media": _media(note, roots),
                 "body": note.body,
             }
         )
@@ -117,6 +120,17 @@ def _project_from_topics(note: Note, known: set[str], roots: list[Path]) -> str:
         except ValueError:
             continue
     return "notes"
+
+
+def _media(note: Note, roots: list[Path]) -> list[dict[str, Any]]:
+    """The note's pictures as addresses of files on this computer."""
+    root = root_of(note.path, roots)
+    if root is None or not note.media:
+        return []
+    return [
+        {"src": item.path.as_uri(), "kind": item.kind, "file": item.file, "bytes": item.bytes}
+        for item in examine(note.media, note.path, root)[0]
+    ]
 
 
 def _relative(path: Path, roots: list[Path]) -> str:

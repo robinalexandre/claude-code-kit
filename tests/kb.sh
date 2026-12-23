@@ -64,6 +64,14 @@ check "kb search --text finds the accountant" '[ "$("$KB" --json search --text a
 check "kb related: the link both ways" '"$KB" --json related my-company | jq -e ".nodes | map(.name) | index(\"acme-accountant\")" > /dev/null'
 check "kb check: nothing to report" '"$KB" check | grep -q "nothing to report"'
 
+# The smallest PNG there is: one pixel.
+"$BIN/python" -c 'import base64, sys; open(sys.argv[1], "wb").write(base64.b64decode(sys.argv[2]))' \
+  "$(win "$T/rack.png")" iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+"$KB" add "$(win "$T/rack.png")" --title "Plan of the network rack" --text "Switch in U2, router in U3." > /dev/null
+check "kb add: the file is next to the notes" '[ -f "$NOTES/media/plan-of-the-network-rack.png" ]'
+check "kb search --media finds it by its words" '[ "$("$KB" --json search --text --media router | jq -r ".[0].media[0].kind")" = image ]'
+check "kb check: a picture that is there is no problem" '"$KB" check | grep -q "nothing to report"'
+
 out=$(echo '{"prompt":"who is the accounting firm we use for the books"}' | bash "$KIT/skills/kb/recall.sh" prompt)
 check "recall prompt: names the note" '[[ "$out" == *"acme-accountant [fact, user]"* ]]'
 out=$(echo '{"prompt":"/help"}' | bash "$KIT/skills/kb/recall.sh" prompt)

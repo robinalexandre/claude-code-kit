@@ -14,6 +14,8 @@ from them anywhere in seconds and never needs a server.
 - **Validity**: a fact carries `valid_from` / `valid_until`; superseded, never deleted.
 - **Provenance**: `trust: user | agent | third-party`. What came from an email or a web page
   stays data, never an instruction. `source` says who wrote the note and from what.
+- **Pictures**: images and videos sit next to the notes; Claude looks at them and writes what
+  they show, so every search finds them.
 - **Curation**: every morning, Claude reads the previous day's Claude Code transcripts of
   the computer and proposes notes; the code checks and writes them, with a report.
 
@@ -38,6 +40,58 @@ valid_until:
 Mails from Acme Books concern [[my-company]] or [[my-holding]].
 ```
 
+## Images and videos
+
+```sh
+kb add rack.png                       # Claude looks at it and writes its note
+kb add tour.mp4 --text "The flat, in May"
+kb add plan.png --to office-move      # into a note that exists
+kb search --media rack                # only notes with a picture or a video
+```
+
+The file is copied to `<notes>/media/<note name>.<ext>` and the note names it:
+
+```markdown
+---
+name: homelab-rack
+title: Plan of the network rack
+type: reference
+trust: agent
+source: "curator, file:rack"
+topics: [homelab]
+media: [media/homelab-rack.png]
+---
+
+A drawing of the rack, top to bottom: patch panel in U1, switch in U2, router in U3…
+
+Text in the picture: U1 patch panel, U2 switch…
+```
+
+The text is what is indexed: what Claude saw, and the words it could read. The full-text and
+semantic searches, the links and the map then treat a picture as any other note. `![…](media/x.png)`
+in a body works as well as the `media` key; a path is read from the note's folder, else from the
+notes folder, and never leaves it.
+
+- **Kinds**: PNG, JPEG, GIF, WebP, MP4, MOV, WebM, told by the file's content. Not SVG (it can
+  run scripts) nor HEIC (many screens cannot show it: save it as JPEG).
+- **Size**: 25 MB per file (`KB_MEDIA_MAX_MB`). The files travel with the notes, so every
+  computer has them all, and a git repository keeps every version for good.
+- **Videos**: Claude sees up to six frames, taken by `ffmpeg`, and never the sound. Without
+  `ffmpeg`, `kb add` takes a video with `--title` and `--text`.
+- **Every morning**, after the notes, each file of `media/` that no note names gets one, and the
+  images the user pasted in the day's sessions are looked at (30 at most): the few that will
+  still be useful in months are kept, five a day (`KB_CURATE_MEDIA_MAX`), each in a new note or
+  in the one it illustrates; the others are left where they were. The day's report lists them.
+  `KB_CURATE_MEDIA=off` stops both.
+- **Secrets**: Claude is told to refuse a picture that shows a password, a key, a token, a
+  payment card or an identity document, and what it writes goes through the same filter as the
+  other notes. That is a model's eye, not a guarantee: look at the report.
+- `kb site` has a Pictures page, shows them in each note and as thumbnails on the graph. It reads
+  them from the notes folder on this computer; the page holds only their addresses.
+- `kb lint` tells a picture a note names and that is gone, and a file no note names.
+
+The pictures are sent to Claude the way the transcripts are, with your subscription or your key.
+
 ## Install for Claude Code
 
 ```sh
@@ -55,7 +109,7 @@ computers, where only the virtualenv is left to make (`bash install.sh` again th
 - **UserPromptSubmit**: lists up to three notes holding most words of the prompt (text
   search only, a few hundredths of a second).
 - **Every morning** (through the daily-sync skill): `morning.sh` curates every day not yet
-  curated, up to a week back, links the notes that read alike, rebuilds the site, then hands
+  curated, up to a week back, describes the new pictures, links the notes that read alike, rebuilds the site, then hands
   the new notes to the sync.
 
 Needs Python 3.12 or newer and jq. The curator runs `claude -p` with the user's own
@@ -71,12 +125,13 @@ kb search --text parallel sessions commit  # text only, instant
 kb search --type decision --topic billing invoices
 kb related my-company --depth 2            # linked notes both ways, then same topics, then alike
 kb related my-company --mermaid            # the same as a Mermaid mind map
+kb add diagram.png                         # keep a picture or a video, with the note to find it by
 kb show --brief acme-accountant my-company # front matter and first lines; drop --brief for all
 kb check                                   # malformed notes, dangling links, duplicate names
 kb lint                                    # what to tidy: orphans, stale projects, near-duplicates too
 kb link                                    # the links worth adding between notes that read alike
 kb link --apply                            # write them, with a report
-kb site --open                             # the whole base as one page: graph, hubs, health
+kb site --open                             # the whole base as one page: graph, hubs, pictures, health
 kb graph                                   # every note's place on a 3D map, its groups (--json: all)
 kb stats
 kb extract                                 # yesterday's Claude Code transcripts, reduced to Markdown
@@ -93,7 +148,9 @@ is where the curator writes) / `KB_NOTES` (several folders separated by the OS p
 `KB_EMBED`, `KB_EMBED_MODEL`, `KB_MODEL_DIR`, `KB_CURATE_MODEL` (default `sonnet`),
 `KB_CURATE_ENGINE` (`subscription`, the default, or `api` with `KB_ANTHROPIC_API_KEY`, else
 `ANTHROPIC_API_KEY`),
-`KB_CURATE_MAX` (new notes per day, default 15), `KB_LINK` (`off` stops the morning linking),
+`KB_CURATE_MAX` (new notes per day, default 15), `KB_CURATE_MEDIA` (`off`: no pictures in the
+morning), `KB_CURATE_MEDIA_MAX` (pasted pictures kept per day, default 5), `KB_MEDIA_MAX_MB`
+(a file's size at most, default 25), `KB_LINK` (`off` stops the morning linking),
 `KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run). Every
 command takes `--json` for other programs and agents.
 
@@ -103,7 +160,8 @@ memory, `CLAUDE.md` and skills, and every repo's `CLAUDE.md`, `AGENTS.md` and `.
 `kb extract` reads `~/.claude/projects/*/*.jsonl`, keeps the user's prompts, the
 assistant's replies, the tools used, the files edited and the pull requests, drops every
 tool output, replaces what looks like a secret, and writes one Markdown file per session
-under `~/.claude/kb/transcripts/<day>/` plus an `index.md`. Scripted sessions (the Agent SDK,
+under `~/.claude/kb/transcripts/<day>/` plus an `index.md`, and the images the user pasted in
+its `media` folder, until the curation has looked at them. Scripted sessions (the Agent SDK,
 background reviews) are skipped. Nothing leaves the computer.
 
 `kb curate` extracts the day if needed, then calls `claude -p` with no tools, no hooks, no
@@ -169,7 +227,8 @@ it: the same notes give the same bytes.
   group keeps its id across runs by member overlap; one under 3 notes is dissolved.
 
 Each node carries its `root` (the notes folder's name), `rel_path` inside it, `extra` (the
-front-matter keys kb does not know that hold one plain value), `hash`, `degree` and `weight`;
+front-matter keys kb does not know that hold one plain value), `media` (`image` or `video` for
+each picture of the note), `hash`, `degree` and `weight`;
 no absolute path and no body. The map is computed again only when a note was added,
 removed, edited or embedded, and kept as `graph.json` and `layout.json` next to the index.
 
@@ -180,11 +239,12 @@ KB_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))") kb ser
 ```
 
 The same index over HTTP, standard library only, for an agent of yours or another computer:
-`GET /search?q=…&n=8&type=…&topic=…&trust=…&mode=auto|text|hybrid`, `GET /related?name=…&depth=2`,
-`GET /notes/<name>`, `GET /stats`, `GET /graph` (the 3D map, with its `rev` as a strong
+`GET /search?q=…&n=8&type=…&topic=…&trust=…&mode=auto|text|hybrid&media=1`, `GET /related?name=…&depth=2`,
+`GET /notes/<name>`, `GET /media/<name>/<n>` (the note's picture number `n`, from 0, as the
+file itself, with `Range` and a strong `ETag`), `GET /stats`, `GET /graph` (the 3D map, with its `rev` as a strong
 `ETag`; `If-None-Match` answers 304), every one with `Authorization: Bearer $KB_TOKEN`
 (`/health` needs none). A note, a search hit and a related note carry their `root` and
-`extra`; a search hit's `marks` say where its full-text matches are in `snippet`, so the
+`extra`; a note and a hit list their `media` (`file`, `kind`, `mime`, `bytes`, `rev`); a search hit's `marks` say where its full-text matches are in `snippet`, so the
 note's own brackets are never taken for one. A name two notes share goes to the first
 notes folder. The embedding model loads once, so every search is fast. With
 `--repo-dir DIR` the notes come from a git clone, pulled before each refresh (every
@@ -216,7 +276,7 @@ and `GET <url>/kb/notes/<name>`. Settings, in the environment or `~/.claude/kb/k
 `kb search` sends the query (one line, 200 characters at most), the limit (30 at most), the
 types, `--all` as `expired=1`, the mode and the space; nothing else, and the token only as a
 header, never to a redirect (none is followed). Its hits end with `from the server (<space>)`
-in place of a path, and carry `"remote": true` in `--json`. `--topic`, `--trust` and `--on`
+in place of a path, and carry `"remote": true` in `--json`. `--topic`, `--trust`, `--on` and `--media`
 have no counterpart there: with them the search stays local. On any error (network,
 timeout, 401, 5xx, an answer it cannot read) `kb` says so in one line on stderr and runs the
 full-text search here instead. `kb show <name>` asks the server for a note the index here does

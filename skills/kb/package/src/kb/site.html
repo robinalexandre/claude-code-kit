@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: file:; media-src file:">
 <title>Knowledge base</title>
 <style>
 :root {
@@ -110,6 +110,32 @@ a.chip:hover { text-decoration: none; outline: 1px solid var(--accent); }
 .rel ul { margin: 0; padding-left: 16px; }
 .rel small { color: var(--muted); }
 .empty { color: var(--muted); }
+.media { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.media img, .media video {
+  display: block; width: 100%; max-height: 340px; object-fit: contain; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--chip);
+}
+.view { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: zoom-in; text-align: left; }
+.view:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.gone { padding: 14px 10px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.tile .view { cursor: pointer; }
+.tile .frame { position: relative; height: 150px; background: var(--chip); }
+.tile img, .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile .gone { height: 100%; border: 0; border-radius: 0; }
+.tile .play {
+  position: absolute; left: 8px; bottom: 8px; padding: 1px 8px; border-radius: 999px;
+  background: rgba(0, 0, 0, .65); color: #fff; font-size: 12px;
+}
+.tile p { margin: 0; padding: 7px 10px 9px; font-size: 13px; line-height: 1.35; }
+dialog { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh; overflow: visible; }
+dialog::backdrop { background: rgba(0, 0, 0, .82); }
+dialog img { display: block; max-width: 96vw; max-height: 92vh; object-fit: contain; }
+dialog button {
+  position: fixed; top: 12px; right: 12px; width: 36px; height: 36px; border: 0; border-radius: 8px;
+  background: rgba(255, 255, 255, .16); color: #fff; font-size: 18px; cursor: pointer;
+}
 @media (max-width: 720px) {
   aside { top: auto; height: 62%; width: 100%; border-left: 0; border-top: 1px solid var(--line); border-radius: 12px 12px 0 0; }
   .legend { max-height: 30%; }
@@ -124,6 +150,7 @@ a.chip:hover { text-decoration: none; outline: 1px solid var(--accent); }
   <nav class="tabs" id="tabs">
     <button data-view="graph" class="on">Graph</button>
     <button data-view="hubs">Hubs</button>
+    <button data-view="pictures" id="pictures-tab" hidden>Pictures</button>
     <button data-view="health">Health</button>
   </nav>
   <div class="tools">
@@ -146,9 +173,11 @@ a.chip:hover { text-decoration: none; outline: 1px solid var(--accent); }
     <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Fit">⤢</button></div>
   </div>
   <div class="page" id="hubs"><div class="wrap" id="hubs-body"></div></div>
+  <div class="page" id="pictures"><div class="wrap" id="pictures-body"></div></div>
   <div class="page" id="health"><div class="wrap" id="health-body"></div></div>
   <aside id="panel"></aside>
 </main>
+<dialog id="full" aria-label="Picture"><button aria-label="Close">×</button><img id="full-img" alt=""></dialog>
 <script>
 const D = /*KB_DATA*/null;
 (() => {
@@ -158,6 +187,8 @@ const PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948
 const KIND_HELP = {
   "malformed": "The front matter breaks a rule: fix the field named.",
   "dangling": "A link to a note that does not exist: write that note, or fix or drop the link.",
+  "missing-media": "A note names a picture that is not in the notes folder, or that is not what its name says: put the file back, or drop it from the note.",
+  "loose-media": "A file in the media folder that no note names: the next morning describes it, or name it in a note.",
   "same-name": "Two notes share a name: links to it reach only the first one.",
   "near-duplicate": "Two notes say nearly the same thing: merge them.",
   "stale": "A project or decision with no date for months: still true? Add a valid_until if not.",
@@ -178,6 +209,8 @@ function inline(raw) {
   let s = esc(raw);
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  // The pictures of a note are shown above its text: here, only what the author said of each.
+  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt) => (alt ? `<em>${alt}</em>` : ""));
   s = s.replace(/\[\[([^\]|#]+)(?:[#|]([^\]]*))?\]\]/g, (_, name, label) => {
     const i = byName[name.trim().toLowerCase()];
     return i === undefined ? `<span class="dead">${label || name}</span>` : `<a data-id="${i}">${label || name}</a>`;
@@ -220,6 +253,46 @@ function markdown(text) {
   if (code !== null) html.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
   flush();
   return html.join("\n");
+}
+
+// Pictures: files of the notes folder, read by the browser from this computer's disk
+const hasMedia = (i) => N[i].media.length > 0;
+const size = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+function mediaHtml(n) {
+  if (!n.media.length) return "";
+  return `<div class="media">${n.media.map((m) => m.kind === "video"
+    ? `<video controls preload="metadata" src="${esc(m.src)}" title="${esc(m.file)}" data-file="${esc(m.file)}"></video>`
+    : `<button class="view" data-full="${esc(m.src)}" title="${esc(m.file)}, ${size(m.bytes)}"><img src="${esc(m.src)}" alt="${esc(n.title)}" data-file="${esc(m.file)}"></button>`).join("")}</div>`;
+}
+// A file moved since the page was made, or a video this browser cannot play.
+document.addEventListener("error", (e) => {
+  const t = e.target;
+  if (!t.dataset || !t.dataset.file) return;
+  const gone = document.createElement("div");
+  gone.className = "gone";
+  gone.textContent = `${t.dataset.file} cannot be shown here. It is in the notes folder, unless it moved since this page was made.`;
+  t.replaceWith(gone);
+}, true);
+const full = $("full");
+function openFull(src, alt) { $("full-img").src = src; $("full-img").alt = alt; full.showModal(); }
+full.addEventListener("click", () => full.close());
+// The small round picture of a note on the graph, made once, when it is first on screen.
+const thumbs = {};
+function thumb(i) {
+  if (i in thumbs) return thumbs[i];
+  thumbs[i] = null;
+  const first = N[i].media.find((m) => m.kind === "image");
+  if (!first) return null;
+  const img = new Image();
+  img.onload = () => {
+    const side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas");
+    if (!side) return;
+    c.width = c.height = 128;
+    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 128, 128);
+    thumbs[i] = c; draw();
+  };
+  img.src = first.src;
+  return null;
 }
 
 // Colours
@@ -303,7 +376,7 @@ function resize() {
   W = r.width; H = r.height; canvas.width = W * dpr; canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw();
 }
-const radius = (i) => 3.5 + Math.sqrt(degree[i]) * 1.8;
+const radius = (i) => Math.max(3.5 + Math.sqrt(degree[i]) * 1.8, hasMedia(i) ? 9 : 0);
 const toScreen = (p) => [(p.x - cam.x) * cam.k + W / 2, (p.y - cam.y) * cam.k + H / 2];
 const toWorld = (sx, sy) => [(sx - W / 2) / cam.k + cam.x, (sy - H / 2) / cam.k + cam.y];
 function lit(i) {
@@ -338,6 +411,17 @@ function draw() {
     ctx.globalAlpha = lit(i) ? (n.expired ? 0.45 : 1) : 0.12;
     ctx.fillStyle = colourOf[n[colourBy] || "none"] || "#999";
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    if (hasMedia(i)) {
+      const small = thumb(i);
+      if (small) {
+        ctx.save(); ctx.beginPath(); ctx.arc(x, y, Math.max(1, r - 2), 0, Math.PI * 2); ctx.clip();
+        ctx.drawImage(small, x - r, y - r, 2 * r, 2 * r); ctx.restore();
+      } else if (n.media.some((m) => m.kind === "video")) {
+        ctx.fillStyle = "#fff"; ctx.beginPath();
+        ctx.moveTo(x - r * 0.3, y - r * 0.45); ctx.lineTo(x + r * 0.5, y); ctx.lineTo(x - r * 0.3, y + r * 0.45); ctx.fill();
+      }
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    }
     if (n.trust === "third-party") { ctx.strokeStyle = warn; ctx.lineWidth = 1.5; ctx.stroke(); ctx.lineWidth = 1; }
     if (i === selected || i === hover) { ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1; }
     const show = i === hover || i === selected || (lit(i) && (selected !== null || matches || focusCat !== null)) || cam.k > 1.8 || (cam.k > 0.6 && degree[i] >= labelDegree);
@@ -438,7 +522,7 @@ function open(i, fromHash = false) {
   panel.innerHTML = `<button class="close" aria-label="Close">×</button>
     <h2>${esc(n.title)}</h2><div class="name">${esc(n.name)}</div>
     <div class="chips">${chips.join("")}</div><div class="meta">${meta}</div>
-    <div class="body">${markdown(n.body)}</div>
+    ${mediaHtml(n)}<div class="body">${markdown(n.body)}</div>
     <div class="rel">
       ${relList("Links to", out[i].map((j) => `<li>${noteLink(j)}</li>`))}
       ${relList("Linked from", inn[i].map((j) => `<li>${noteLink(j)}</li>`))}
@@ -470,6 +554,7 @@ function openHub(key) {
 panel.addEventListener("click", (e) => {
   const t = e.target.closest("a, button");
   if (!t) return;
+  if (t.dataset.full) { openFull(t.dataset.full, N[selected] ? N[selected].title : ""); return; }
   if (t.classList.contains("close")) { matches = null; closePanel(); return; }
   if (t.dataset.id !== undefined) { e.preventDefault(); matches = null; open(+t.dataset.id); }
   else if (t.dataset.hub) { e.preventDefault(); openHub(t.dataset.hub); }
@@ -515,6 +600,15 @@ function renderHubs() {
     `<h2>Projects</h2><div class="hubs">${sorted(projects).map(([k, ids]) => hubCard("project:" + k, k, ids)).join("")}</div>` +
     `<h2>Topics</h2><div class="hubs">${sorted(topics).filter(([, ids]) => ids.length > 1).map(([k, ids]) => hubCard("topic:" + k, "#" + k, ids)).join("") || '<p class="empty">No topic shared by two notes yet.</p>'}</div>`;
 }
+function renderPictures() {
+  const ids = N.map((n, i) => i).filter(hasMedia)
+    .sort((a, b) => String(N[b].created || "").localeCompare(String(N[a].created || "")) || N[a].title.localeCompare(N[b].title));
+  $("pictures-tab").hidden = !ids.length;
+  $("pictures-body").innerHTML = `<h2>Pictures</h2><div class="tiles">${ids.flatMap((i) => N[i].media.map((m) =>
+    `<div class="tile"><button class="view" data-id="${i}"><div class="frame">${m.kind === "video"
+      ? `<video preload="none" muted data-src="${esc(m.src)}" data-file="${esc(m.file)}"></video><span class="play">▶ video</span>`
+      : `<img loading="lazy" src="${esc(m.src)}" alt="" data-file="${esc(m.file)}">`}</div><p>${esc(N[i].title)}</p></button></div>`)).join("")}</div>`;
+}
 function renderHealth() {
   const groups = {};
   D.findings.forEach((f) => (groups[f.kind] = groups[f.kind] || []).push(f));
@@ -530,12 +624,17 @@ function show(v) {
   $("graph").style.display = v === "graph" ? "block" : "none";
   $("hubs").style.display = v === "hubs" ? "block" : "none";
   $("health").style.display = v === "health" ? "block" : "none";
+  $("pictures").style.display = v === "pictures" ? "block" : "none";
+  if (v === "pictures") {
+    // The videos' first frames, only once someone looks at this page.
+    document.querySelectorAll("#pictures-body video[data-src]").forEach((e) => { e.preload = "metadata"; e.src = e.dataset.src; delete e.dataset.src; });
+  }
   if (v === "graph") resize();
 }
 $("tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) show(b.dataset.view); });
-for (const page of ["hubs-body", "health-body"]) {
+for (const page of ["hubs-body", "pictures-body", "health-body"]) {
   $(page).addEventListener("click", (e) => {
-    const a = e.target.closest("a");
+    const a = e.target.closest("a, button");
     if (!a) return;
     if (a.dataset.id !== undefined) open(+a.dataset.id);
     else if (a.dataset.hub) openHub(a.dataset.hub);
@@ -556,9 +655,10 @@ window.addEventListener("hashchange", () => {
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
 new ResizeObserver(resize).observe($("graph"));
 
+const pictureCount = N.reduce((c, n) => c + n.media.length, 0);
 const findingsCount = D.findings.length;
-$("stats").textContent = `${N.length} notes · ${D.links.length} links · ${D.similar.length} similar · ${findingsCount} to tidy · ${D.generated}`;
-renderHubs(); renderHealth(); resize(); recolour();
+$("stats").textContent = `${N.length} notes · ${pictureCount ? pictureCount + " pictures · " : ""}${D.links.length} links · ${D.similar.length} similar · ${findingsCount} to tidy · ${D.generated}`;
+renderHubs(); renderPictures(); renderHealth(); resize(); recolour();
 const start = byName[decodeURIComponent(location.hash.slice(1))];
 if (start !== undefined) open(start, true);
 loop();

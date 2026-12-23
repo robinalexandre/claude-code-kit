@@ -226,3 +226,53 @@ def test_git_token_travels_as_a_header_never_on_disk(tmp_path: Path):
     clone_if_needed(clone, origin.as_uri(), None)
     assert pull(clone) == ""
     assert pull(tmp_path / "not-a-clone") == ""
+
+
+def test_a_note_s_pictures_are_served_whole_and_in_parts(server, notes: Path, tmp_path: Path):
+    from pictures import mp4, png
+
+    base, knowledge = server
+    (notes / "media").mkdir()
+    (notes / "media" / "a.png").write_bytes(png())
+    (notes / "media" / "b.mp4").write_bytes(mp4(5000))
+    (tmp_path / "outside.png").write_bytes(png())
+    (notes / "shown.md").write_text(
+        "---\nname: shown\ntitle: Shown\n"
+        "media: [media/a.png, media/b.mp4, ../outside.png]\n---\nx\n"
+    )
+    knowledge.refresh()
+    _, note = get(base, "/notes/shown")
+    assert [(m["file"], m["kind"], m["mime"]) for m in note["media"]] == [
+        ("media/a.png", "image", "image/png"),
+        ("media/b.mp4", "video", "video/mp4"),
+    ]
+    assert all("path" not in m for m in note["media"])
+    _, found = get(base, "/search?q=shown&media=1&mode=text")
+    assert "path" not in found["hits"][0]["media"][0]
+
+    status, headers, body = raw(base, "/media/shown/0")
+    assert status == 200 and body == png() and headers["Content-Type"] == "image/png"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert raw(base, "/media/shown/0", {"If-None-Match": headers["ETag"]})[0] == 304
+
+    video = mp4(5000)
+    for asked, part in (
+        ("bytes=0-1", video[:2]),
+        ("bytes=100-", video[100:]),
+        ("bytes=-10", video[-10:]),
+        ("bytes=4000-99999", video[4000:]),
+    ):
+        status, headers, body = raw(base, "/media/shown/1", {"Range": asked})
+        assert status == 206 and body == part and headers["Content-Length"] == str(len(part))
+        assert headers["Content-Range"].endswith("/5000")
+    assert raw(base, "/media/shown/1", {"Range": "bytes=0-1,5-6"})[0] == 200
+    assert raw(base, "/media/shown/1", {"Range": "bytes=9000-"})[0] == 416
+    old = {"Range": "bytes=0-1", "If-Range": '"other"'}
+    assert raw(base, "/media/shown/1", old)[0] == 200
+
+    for path in ("shown/2", "shown/-1", "shown/x", "acme/0", "nobody/0", ""):
+        assert raw(base, f"/media/{path}")[0] == 404
+    assert get(base, "/media/shown/0", token=None)[0] == 401
+    # What changed on the disk since the last refresh is checked again, not trusted.
+    (notes / "media" / "a.png").write_bytes(b"<html>")
+    assert raw(base, "/media/shown/0")[0] == 404
