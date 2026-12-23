@@ -52,6 +52,14 @@ will still be useful in months and that words cannot replace: a diagram of a sys
 a whiteboard, a design that was chosen, a chart kept as a reference, the label or the wiring \
 of a device, a place. Keep every one that passes, however many they are, and skip the others; \
 an empty array when none does."""
+KEEP_SENT = """The user sent these pictures to their personal assistant in a chat. Most only \
+served the request of the moment: a meal, a screen to read, an error, a joke. Keep (action \
+"create" or "merge") only a picture that will still be useful in months and that words cannot \
+replace: the label, the wiring or the settings of a device, a plan, a diagram, a whiteboard, a \
+place or where a thing is, a design or a product that was chosen, a chart kept as a reference. \
+Keep every one that passes, however many they are, and skip the others; an empty array when \
+none does. Skip a photo that is about a person, their body or their health. A picture the user \
+asked to keep is always kept, whatever it shows, unless it must be refused."""
 LOOK_PROMPT = """You are the curator of a personal knowledge base. You are shown numbered \
 pictures (a video is shown as a few of its frames, in order: describe the video, not the \
 frames), then what is known of each one and the \
@@ -200,6 +208,20 @@ def curate_pasted(day_dir: Path, root: Path, runner: Runner, report: Report, bas
         shutil.rmtree(day_dir / PICTURES, ignore_errors=True)
 
 
+def curate_sent(
+    items: list[Item],
+    root: Path,
+    runner: Runner,
+    day: date,
+    readonly_roots: list[Path] | None = None,
+) -> tuple[Report, list[Item]]:
+    """The pictures sent to an assistant in a chat (Lineup's), those worth keeping. Also
+    returns the items whose call failed, for the caller to try again."""
+    report = Report(day)
+    base = Base.load(root, day, readonly_roots)
+    return report, _look(items, KEEP_SENT, base, runner, report) if items else []
+
+
 def curate_pictures(
     day: date,
     root: Path,
@@ -229,9 +251,11 @@ def _look(
     runner: Runner,
     report: Report,
     told: bool = False,
-) -> None:
+) -> list[Item]:
     """Show the files to Claude, a few per call, and keep what it answers. ``told``: each
-    file with no note in the end is reported, since someone expects one."""
+    file with no note in the end is reported, since someone expects one. Returns the files of
+    the calls that failed."""
+    failed: list[Item] = []
     system = LOOK_PROMPT.replace("RULE", rule).replace("TYPES", ", ".join(TYPES))
     for batch in _batches(items, report):
         catalog = curate._catalog(base.existing, base.readonly)
@@ -244,6 +268,7 @@ def _look(
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             names = ", ".join(item.path.name for item, _ in batch)
             report.errors.append(f"pictures ({names}): {str(exc)[:300]}")
+            failed += [item for item, _ in batch]
             continue
         done: set[int] = set()
         for answer in answers:
@@ -265,6 +290,7 @@ def _look(
             for number, (item, _) in enumerate(batch, 1):
                 if number not in done:
                     report.errors.append(f"{item.path.name}: Claude did not describe it")
+    return failed
 
 
 def _batches(items: list[Item], report: Report) -> Iterator[list[tuple[Item, list[Picture]]]]:

@@ -339,3 +339,26 @@ def test_the_api_is_sent_the_pictures(monkeypatch):
     assert content[1]["source"] == {"type": "base64", "media_type": "image/png", "data": "YWJj"}
     ApiRunner("key")("s", "m")
     assert sent["messages"][0]["content"] == "m"
+
+
+def test_pictures_sent_in_a_chat_and_those_to_try_again(root: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(look, "CALL_PICTURES", 1)
+    items = []
+    for i in range(3):
+        path = tmp_path / f"sent-{i}.png"
+        path.write_bytes(png(seed=i))
+        items.append(look.Item(path, ["chat:2026-10-22"], f"Sent on day {i}."))
+    answers = [[seen(1, name="boiler-label")], None, []]
+
+    def runner(system, material, shown=()):
+        assert "personal assistant in a chat" in system
+        answer = answers.pop(0)
+        if answer is None:
+            raise RuntimeError("no network")
+        return json.dumps(answer)
+
+    report, failed = look.curate_sent(items, root, runner, DAY)
+    assert len(report.created) == 1 and failed == [items[1]]
+    note = load_note(root / "boiler-label.md")
+    assert note.media == ["media/boiler-label.png"] and "chat:2026-10-22" in note.source
+    assert items[0].path.exists(), "the caller's file stays its own"
