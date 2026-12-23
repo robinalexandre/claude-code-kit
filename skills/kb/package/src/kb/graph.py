@@ -17,7 +17,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from kb.index import NODE_COLUMNS, Index, node_fields, pack, row_extra, unpack
+from kb.index import NODE_COLUMNS, Index, node_fields, pack, row_extra, row_media, unpack
+from kb.media import examine, files_in, resolve
 from kb.notes import Note, add_links
 
 LINK_MIN = 0.6
@@ -248,7 +249,8 @@ def lint(
     projects and decisions that have not moved for months, notes that say the same thing.
     A note with no link is an orphan only when no pair has it either. Outside ``writable``
     (Claude Code's memory, where a link may name a note not written yet and each project
-    has its own names) only staleness and near-duplicates count."""
+    has its own names) only staleness and near-duplicates count. In ``writable``, a picture a
+    note names and nobody can show, and a picture no note names, count too."""
     findings: list[Finding] = []
     names = {n.name for n in notes}
     linked_to = {link.lower() for n in notes for link in n.links}
@@ -277,6 +279,10 @@ def lint(
             for link in note.links:
                 if link.lower() not in names:
                     findings.append(Finding("dangling", path, note.name, f"links to {link!r}"))
+            if note.media and note.path is not None:
+                folder = root if root is not None else note.path.resolve().parent
+                for problem in examine(note.media, note.path, folder)[1]:
+                    findings.append(Finding("missing-media", path, note.name, problem))
         if mine and not note.links and note.name not in linked_to and path_key(note) not in alike:
             findings.append(
                 Finding("orphan", path, note.name, "no link in or out, and nothing reads like it")
@@ -310,12 +316,34 @@ def lint(
                 "near-duplicate", str(a.path), a.name, f"reads like {b.name} ({pair.score:.2f})"
             )
         )
+    for file in loose_media(notes, writable) if writable is not None else []:
+        findings.append(
+            Finding("loose-media", str(file), file.name, "no note says what this file shows")
+        )
     order = {k: i for i, k in enumerate(KINDS)}
     findings.sort(key=lambda f: (order.get(f.kind, 99), f.name, f.path))
     return findings
 
 
-KINDS = ("malformed", "dangling", "same-name", "near-duplicate", "stale", "orphan")
+KINDS = (
+    "malformed",
+    "dangling",
+    "missing-media",
+    "loose-media",
+    "same-name",
+    "near-duplicate",
+    "stale",
+    "orphan",
+)
+
+
+def loose_media(notes: list[Note], root: Path) -> list[Path]:
+    """The files of the ``media`` folder of ``root`` that none of its notes names."""
+    named = set()
+    for note in notes:
+        if note.path is not None and note.path.resolve().is_relative_to(root.resolve()):
+            named |= {resolve(ref, note.path, root) for ref in note.media}
+    return [file for file in files_in(root) if file.resolve() not in named]
 
 
 def last_dated(note: Note) -> date | None:
@@ -335,7 +363,7 @@ GRAPH_FILE = "graph.json"
 LAYOUT_FILE = "layout.json"
 NOTE_FIELDS = (
     "id, path, name, title, type, trust, source, topics, created, valid_from, valid_until,"
-    " root, rel_path, rank, extra, hash, length(body) AS chars"
+    " root, rel_path, rank, extra, media, hash, length(body) AS chars"
 )
 
 
@@ -382,13 +410,21 @@ def map_digest(index: Index) -> str:
     stored = index.conn.execute("SELECT value FROM meta WHERE key = 'embedder'").fetchone()
     digest.update(f"{stored['value'] if stored else ''}\n".encode())
     rows = index.conn.execute(
-        "SELECT n.root, n.rel_path, n.rank, n.path, n.hash, n.extra,"
+        "SELECT n.root, n.rel_path, n.rank, n.path, n.hash, n.extra, n.media,"
         " (SELECT COUNT(*) FROM chunks c WHERE c.note_id = n.id AND c.embedding IS NOT NULL)"
         " AS embedded FROM notes n ORDER BY n.rank, n.rel_path, n.path"
     )
     for row in rows:
-        digest.update(json.dumps(list(row), default=str).encode() + b"\n")
+        # Of its pictures, only what the map says of them: not their dates, which differ in
+        # every clone.
+        values = {**dict(row), "media": media_kinds(row)}
+        digest.update(json.dumps(list(values.values()), default=str).encode() + b"\n")
     return digest.hexdigest()
+
+
+def media_kinds(row: Any) -> list[str]:
+    """``image`` or ``video`` for each picture of the note, in its order."""
+    return [str(item.get("kind")) for item in row_media(row)]
 
 
 def collect(index: Index) -> MapData:
@@ -497,6 +533,7 @@ def compose(data: MapData, previous: Any, now: datetime) -> tuple[dict[str, Any]
                 "rel_path": row["rel_path"],
                 "project": projects[i],
                 "extra": row_extra(row),
+                "media": media_kinds(row),
                 "hash": row["hash"],
                 "chars": row["chars"],
                 "degree": degree[i],

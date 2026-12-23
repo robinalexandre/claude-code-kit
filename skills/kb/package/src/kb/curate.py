@@ -13,6 +13,7 @@ runs, as each computer curates its own transcripts.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from kb.extract import SECRET, SYNC_LOG, clean, extract_day
+from kb.media import MediaError, Picture
 from kb.notes import TRUSTS, TYPES, Note, load_note, load_notes, parse_note, slugify
 
 DEFAULT_MODEL = "sonnet"
@@ -85,8 +87,26 @@ transient states and duplicates (keep the most complete of two notes on one subj
 with a JSON array of the names to keep, most valuable first, nothing else."""
 
 
+# Pictures as Claude is shown them: what to call each one, and its still images.
+Shown = list[tuple[str, list[Picture]]]
+
+
 class Runner(Protocol):
-    def __call__(self, system: str, material: str) -> str: ...
+    """Called with ``shown`` only when there are pictures to look at."""
+
+    def __call__(self, system: str, material: str, shown: Shown = ...) -> str: ...
+
+
+def content_blocks(material: str, shown: Shown) -> list[dict[str, Any]]:
+    """A user message of the Messages API: each picture after its label, then the text."""
+    blocks: list[dict[str, Any]] = []
+    for label, pictures in shown:
+        blocks.append({"type": "text", "text": label})
+        for picture in pictures:
+            data = base64.b64encode(picture.data).decode()
+            source = {"type": "base64", "media_type": picture.mime, "data": data}
+            blocks.append({"type": "image", "source": source})
+    return [*blocks, {"type": "text", "text": material}]
 
 
 class ClaudeRunner:
@@ -98,14 +118,19 @@ class ClaudeRunner:
         self.binary = binary
         self.timeout = timeout
 
-    def __call__(self, system: str, material: str) -> str:
+    def __call__(self, system: str, material: str, shown: Shown = ()) -> str:
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_PLUGIN_DIRS"}
+        if shown:
+            # Pictures only go in as a message of the streaming input.
+            message = {"role": "user", "content": content_blocks(material, shown)}
+            material = json.dumps({"type": "user", "message": message}) + "\n"
+            how = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        else:
+            how = ["Read the material on stdin and reply as instructed.", "--output-format", "json"]
         cmd = [
             self.binary,
             "-p",
-            "Read the material on stdin and reply as instructed.",
-            "--output-format",
-            "json",
+            *how,
             "--tools",
             "",
             "--no-session-persistence",
@@ -123,12 +148,24 @@ class ClaudeRunner:
         if proc.returncode != 0:
             raise RuntimeError(f"claude -p failed ({proc.returncode}): {proc.stderr.strip()[:500]}")
         try:
-            data = json.loads(proc.stdout)
+            data = last_result(proc.stdout) if shown else json.loads(proc.stdout)
         except ValueError as exc:
             raise RuntimeError(f"claude -p returned no JSON: {proc.stdout[:300]}") from exc
         if data.get("is_error"):
             raise RuntimeError(f"claude -p error: {data.get('result')}")
         return str(data.get("result") or "")
+
+
+def last_result(output: str) -> dict[str, Any]:
+    """The ``result`` event of a stream-json answer, one JSON object per line."""
+    for line in reversed(output.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            return event
+    raise ValueError("no result event")
 
 
 class ApiRunner:
@@ -151,12 +188,14 @@ class ApiRunner:
         self.max_tokens = max_tokens
         self.timeout = timeout
 
-    def __call__(self, system: str, material: str) -> str:
+    def __call__(self, system: str, material: str, shown: Shown = ()) -> str:
         body = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": system,
-            "messages": [{"role": "user", "content": material}],
+            "messages": [
+                {"role": "user", "content": content_blocks(material, shown) if shown else material}
+            ],
         }
         request = urllib.request.Request(  # noqa: S310
             self.URL,
@@ -328,10 +367,14 @@ def _curate(
     for item in proposals:
         item["links"] = [x for x in _list(item.get("links")) if slugify(str(x)) in known]
     _apply(proposals, existing, notes_root, day, max_new, report, agent_only)
-    report_dir = notes_root / REPORT_DIR
-    report_dir.mkdir(exist_ok=True)
-    (report_dir / f"{report_name}.md").write_text(report.markdown(), encoding="utf-8")
+    write_report(report, notes_root, report_name)
     return report
+
+
+def write_report(report: Report, notes_root: Path, name: str) -> None:
+    report_dir = notes_root / REPORT_DIR
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / f"{name}.md").write_text(report.markdown(), encoding="utf-8")
 
 
 def parse_proposals(answer: str) -> list[dict[str, Any]]:
@@ -341,7 +384,12 @@ def parse_proposals(answer: str) -> list[dict[str, Any]]:
     data = json.loads(answer[start : end + 1])
     if not isinstance(data, list):
         raise ValueError("the answer is not a JSON array")
-    return [item for item in data if isinstance(item, dict)]
+    # A key that starts with "_" is this code's own word on an item, never the model's.
+    return [
+        {k: v for k, v in item.items() if not k.startswith("_")}
+        for item in data
+        if isinstance(item, dict)
+    ]
 
 
 def _catalog(existing: dict[str, Note], readonly: dict[str, Note] | None = None) -> str:
@@ -455,11 +503,14 @@ def _apply(
     report: Report,
     agent_only: bool = False,
 ) -> None:
+    """Checks each proposal and writes it. ``_attach`` (a picture to keep, given the note's
+    name: it returns the paths the note names) and ``_source`` come from ``kb.look``."""
     created = 0
     seen: set[str] = set()
     for item in proposals:
         raw_name = str(item.get("name") or item.get("title") or "").strip()
-        name = slugify(raw_name)
+        # An existing note may have a name no slug has (a dot, more than 60 letters).
+        name = raw_name.lower() if raw_name.lower() in existing else slugify(raw_name)
         title = clean(" ".join(str(item.get("title") or "").split()))
         body = clean(str(item.get("body") or "").strip())
         if not body or not title or not raw_name:
@@ -483,9 +534,16 @@ def _apply(
         if agent_only and name in existing and existing[name].trust == "user":
             report.dropped.append(f"{name}: a note of the user's word, never changed by an agent")
             continue
+        labels = _list(item.get("_source")) or [f"session:{s}" for s in sources]
+        attach = item.get("_attach") or (lambda _name: [])
         if action == "merge" and name in existing:
-            _merge(existing[name], body, links, topics, valid_until, sources, day)
-            report.merged.append(f"{name}: {title}")
+            try:
+                media = attach(name)
+            except (MediaError, OSError) as exc:
+                report.dropped.append(f"{name}: {exc}")
+                continue
+            _merge(existing[name], body, links, topics, valid_until, labels, day, media)
+            report.merged.append(f"{name}: {title}" + _shown_as(media))
             continue
         if created >= max_new:
             report.dropped.append(f"{name}: over the daily cap of {max_new} new notes")
@@ -493,6 +551,11 @@ def _apply(
         path = notes_root / f"{name}.md"
         if name in RESERVED or _exists_any_case(path):
             report.dropped.append(f"{name}: a file of that name already exists")
+            continue
+        try:
+            media = attach(name)
+        except (MediaError, OSError) as exc:
+            report.dropped.append(f"{name}: {exc}")
             continue
         note = Note(
             name=name,
@@ -502,12 +565,13 @@ def _apply(
             trust=str(item.get("trust"))
             if item.get("trust") in TRUSTS and not agent_only
             else "agent",
-            source=", ".join(["curator", *(f"session:{s}" for s in sources)]),
+            source=", ".join(["curator", *labels]),
             topics=topics[:3],
             created=day.isoformat(),
             valid_from=day.isoformat(),
             valid_until=valid_until,
             links=links,
+            media=media,
         )
         try:
             with path.open("x", encoding="utf-8") as fh:
@@ -517,7 +581,11 @@ def _apply(
             continue
         existing[name] = parse_note(note.to_markdown(), path)
         created += 1
-        report.created.append(f"{name}: {title}")
+        report.created.append(f"{name}: {title}" + _shown_as(media))
+
+
+def _shown_as(media: list[str]) -> str:
+    return f" ({', '.join(media)})" if media else ""
 
 
 def _exists_any_case(path: Path) -> bool:
@@ -538,8 +606,9 @@ def _merge(
     links: list[str],
     topics: list[str],
     valid_until: str | None,
-    sources: list[str],
+    labels: list[str],
     day: date,
+    media: list[str] | None = None,
 ) -> None:
     assert note.path is not None
     current = load_note(note.path)
@@ -553,8 +622,9 @@ def _merge(
             current.topics.append(topic)
     if valid_until:
         current.valid_until = valid_until
-    if sources:
-        extra = ", ".join(f"session:{s}" for s in sources if f"session:{s}" not in current.source)
+    current.media += [ref for ref in media or [] if ref not in current.media]
+    if labels:
+        extra = ", ".join(label for label in labels if label not in current.source)
         current.source = ", ".join(filter(None, [current.source, extra]))
     note.path.write_text(current.to_markdown(), encoding="utf-8")
 

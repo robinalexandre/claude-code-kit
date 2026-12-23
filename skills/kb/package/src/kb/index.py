@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kb.embed import Embedder
+from kb.media import examine, root_of
 from kb.notes import Note
 
 CHUNK_CHARS = 800
@@ -45,7 +46,8 @@ CREATE TABLE IF NOT EXISTS notes (
     root TEXT NOT NULL DEFAULT '',
     rel_path TEXT NOT NULL DEFAULT '',
     rank INTEGER NOT NULL DEFAULT 0,
-    extra TEXT
+    extra TEXT,
+    media TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS notes_name ON notes(name);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -78,6 +80,7 @@ ADDED_COLUMNS = {
     "rel_path": "TEXT NOT NULL DEFAULT ''",
     "rank": "INTEGER NOT NULL DEFAULT 0",
     "extra": "TEXT",
+    "media": "TEXT NOT NULL DEFAULT '[]'",
 }
 # kb's full-text hit marks inside a snippet, characters a note does not hold.
 MARK_OPEN, MARK_CLOSE = "\x02", "\x03"
@@ -97,6 +100,8 @@ class Hit:
     source: str = ""
     root: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    # The pictures and videos of the note: file, path, kind, mime, bytes, rev.
+    media: list[dict[str, Any]] = field(default_factory=list)
     # [start, end) of each full-text match in ``snippet``, its brackets included.
     marks: list[list[int]] = field(default_factory=list)
 
@@ -139,6 +144,29 @@ def row_extra(row: sqlite3.Row) -> dict[str, Any]:
     except (IndexError, KeyError, TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def row_media(row: sqlite3.Row) -> list[dict[str, Any]]:
+    try:
+        value = json.loads(row["media"] or "[]")
+    except (IndexError, KeyError, TypeError, ValueError):
+        return []
+    return [m for m in value if isinstance(m, dict)] if isinstance(value, list) else []
+
+
+def public_media(media: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``row_media`` without where the files are on this computer."""
+    return [{k: v for k, v in item.items() if k != "path"} for item in media]
+
+
+def note_media(note: Note, roots: list[Path] | None) -> str:
+    """The note's usable pictures, as the ``media`` column keeps them. Only what sits in
+    the notes folder counts: without ``roots``, the note's own folder."""
+    if not note.media or note.path is None:
+        return "[]"
+    root = root_of(note.path, roots or []) or note.path.resolve().parent
+    found, _ = examine(note.media, note.path, root)
+    return json.dumps([item.as_dict() for item in found], ensure_ascii=False)
 
 
 @dataclass
@@ -214,21 +242,26 @@ class Index:
             digest = hashlib.sha256(note.raw.encode("utf-8", "replace")).hexdigest()
             where = place_of(note.path, roots)
             extra = json.dumps(scalar_extra(note.extra), ensure_ascii=False)
+            media = note_media(note, roots)
             row = self.conn.execute(
-                "SELECT id, hash, name, root, rel_path, rank, extra FROM notes WHERE path = ?",
+                "SELECT id, hash, name, root, rel_path, rank, extra, media FROM notes"
+                " WHERE path = ?",
                 (path,),
             ).fetchone()
             if row and row["hash"] == digest and row["name"] == note.name:
                 stats.unchanged += 1
-                if (row["root"], row["rel_path"], row["rank"], row["extra"]) != (
+                held = tuple(row[k] for k in ("root", "rel_path", "rank", "extra", "media"))
+                if held != (
                     where.root,
                     where.rel_path,
                     where.rank,
                     extra,
+                    media,
                 ):
                     self.conn.execute(
-                        "UPDATE notes SET root = ?, rel_path = ?, rank = ?, extra = ? WHERE id = ?",
-                        (where.root, where.rel_path, where.rank, extra, row["id"]),
+                        "UPDATE notes SET root = ?, rel_path = ?, rank = ?, extra = ?, media = ?"
+                        " WHERE id = ?",
+                        (where.root, where.rel_path, where.rank, extra, media, row["id"]),
                     )
                 continue
             if row:
@@ -236,7 +269,7 @@ class Index:
                 self._remove(row["id"])
             else:
                 stats.added += 1
-            note_id = self._insert(note, path, digest, where, extra)
+            note_id = self._insert(note, path, digest, where, extra, media)
             for ord_, text in enumerate(chunk(note.title, note.body)):
                 cur = self.conn.execute(
                     "INSERT INTO chunks(note_id, ord, text) VALUES (?, ?, ?)", (note_id, ord_, text)
@@ -260,11 +293,13 @@ class Index:
         self.conn.commit()
         return stats
 
-    def _insert(self, note: Note, path: str, digest: str, where: Place, extra: str) -> int:
+    def _insert(
+        self, note: Note, path: str, digest: str, where: Place, extra: str, media: str
+    ) -> int:
         cur = self.conn.execute(
             "INSERT INTO notes(path, name, title, type, trust, source, topics, created,"
-            " valid_from, valid_until, body, hash, root, rel_path, rank, extra)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " valid_from, valid_until, body, hash, root, rel_path, rank, extra, media)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 path,
                 note.name,
@@ -282,6 +317,7 @@ class Index:
                 where.rel_path,
                 where.rank,
                 extra,
+                media,
             ),
         )
         note_id = cur.lastrowid
@@ -331,13 +367,15 @@ class Index:
         valid_on: date | None = None,
         trust: list[str] | None = None,
         mode: str = "auto",
+        media: bool = False,
     ) -> list[Hit]:
         """Text and vector candidates merged by reciprocal rank fusion, then filtered.
 
         ``text`` never loads the model. ``auto`` is text-only when every word of the query
         matches a few notes (a precise query), hybrid otherwise. ``hybrid`` always is.
+        ``media`` keeps only the notes with a picture or a video.
         """
-        filters = (types, topic, valid_on, trust)
+        filters = (types, topic, valid_on, trust, media)
         if mode in ("auto", "text"):
             exact = self._rank(self._text_candidates(query, require_all=True), [], filters, limit)
             if mode == "text" or len(exact) >= min(limit, AUTO_ENOUGH):
@@ -445,7 +483,10 @@ class Index:
         topic: str | None,
         valid_on: date | None,
         trust: list[str] | None,
+        media: bool = False,
     ) -> bool:
+        if media and not row_media(row):
+            return False
         if types and row["type"] not in types:
             return False
         if trust and row["trust"] not in trust:
@@ -681,5 +722,6 @@ def _hit(row: sqlite3.Row, score: float, snippet: str) -> Hit:
         source=row["source"],
         root=row["root"],
         extra=row_extra(row),
+        media=row_media(row),
         marks=marks,
     )

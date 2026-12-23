@@ -12,8 +12,9 @@ from pathlib import Path
 from kb import remote as remote_kb
 from kb.embed import ModelUnavailable, get_embedder
 from kb.extract import extract_day
-from kb.index import Index
-from kb.notes import load_notes
+from kb.index import Index, row_media
+from kb.media import examine, human_size, root_of
+from kb.notes import TRUSTS, TYPES, load_notes
 
 SYNC = Path.home() / ".claude-sync"
 # In the config sync when there is one, so the notes reach every computer; else local.
@@ -21,6 +22,7 @@ DEFAULT_NOTES = (SYNC if SYNC.is_dir() else Path.home() / ".claude") / "knowledg
 # Claude Code's own memory, as the config sync stores it, reads as notes too.
 MEMORY_FOLDERS = (SYNC / "memory", SYNC / "memory-repos", SYNC / "memory-folders")
 DEFAULT_DB = Path.home() / ".claude" / "kb" / "index.sqlite"
+DEFAULT_TRANSCRIPTS = Path.home() / ".claude" / "kb" / "transcripts"
 SETTINGS = Path.home() / ".claude" / "kb" / "kb.env"
 
 
@@ -84,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--topic")
     p.add_argument("--trust", action="append")
     p.add_argument("--all", action="store_true", help="include notes no longer valid today")
+    p.add_argument("--media", action="store_true", help="only notes with a picture or a video")
     p.add_argument("--on", type=date.fromisoformat, help="notes valid on that date")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
@@ -109,6 +112,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", nargs="+")
     p.add_argument("--brief", action="store_true", help="front matter and the first lines only")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser(
+        "add", help="keep an image or a video: Claude looks at it and writes the note to find it by"
+    )
+    p.add_argument("files", nargs="+", type=Path, metavar="FILE")
+    p.add_argument("--text", default="", help="what you say of it: first in the note")
+    p.add_argument("--title", help="the note's title; with --text too, Claude is not asked")
+    p.add_argument("--name", help="the note's name (default: from its title)")
+    p.add_argument("--to", metavar="NOTE", help="add it to this note instead of a new one")
+    p.add_argument("--topic", action="append", dest="topics")
+    p.add_argument("--type", choices=TYPES)
+    p.add_argument("--trust", choices=TRUSTS)
+    p.add_argument("--model", help="Claude model (default: $KB_CURATE_MODEL or sonnet)")
+    p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("check", help="report malformed notes and dangling links")
     p.set_defaults(func=cmd_check)
@@ -259,8 +276,8 @@ def cmd_search(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    # The server has no topic, trust or date filter: with one, the search stays here.
-    if args.topic or args.trust or args.on:
+    # The server has no topic, trust, date or media filter: with one, the search stays here.
+    if args.topic or args.trust or args.on or args.media:
         server = None
     index = open_index(args)
     query = " ".join(args.query)
@@ -282,6 +299,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             valid_on=valid_on,
             trust=args.trust,
             mode=mode,
+            media=args.media,
         )
 
     try:
@@ -302,6 +320,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         lines.append(f"{hit.name}  [{tag}]  {hit.title}")
         lines.append(f"    {hit.snippet}")
         lines.append(f"    {hit.path}")
+        lines += media_lines(hit.media, "    ")
     emit(args, [h.as_dict() for h in hits], "\n".join(lines) or "No match.")
     return 0 if hits else 1
 
@@ -347,6 +366,11 @@ def cmd_related(args: argparse.Namespace) -> int:
 BRIEF_CHARS = 600
 
 
+def media_lines(media: list[dict], indent: str = "") -> list[str]:
+    """One line per picture with where it is, for whoever wants to open it."""
+    return [f"{indent}{m['kind']}: {m['path']} ({human_size(m['bytes'])})" for m in media]
+
+
 def show_server_note(note: dict, brief: bool) -> None:
     def field(key: str) -> str:
         value = note.get(key)
@@ -355,6 +379,8 @@ def show_server_note(note: dict, brief: bool) -> None:
     name, title = field("id"), field("title")
     kind, trust = field("type") or "fact", field("trust") or "agent"
     topics = [t for t in note.get("topics") or [] if isinstance(t, str)]
+    held = note.get("media") if isinstance(note.get("media"), list) else []
+    seen = f"media: {len(held)} on the server, shown in its app" if held else ""
     if brief:
         body = " ".join(note["body"].split())
         if len(body) > BRIEF_CHARS:
@@ -362,6 +388,8 @@ def show_server_note(note: dict, brief: bool) -> None:
         print(f"# {name}  [{kind}, {trust}]  {title}  (from the server)")
         if topics:
             print(f"topics: {', '.join(topics)}")
+        if seen:
+            print(seen)
         print(body)
         print()
         return
@@ -372,6 +400,8 @@ def show_server_note(note: dict, brief: bool) -> None:
             lines.append(f"{key}: {field(key)}")
     if topics:
         lines.append(f"topics: [{', '.join(topics)}]")
+    if seen:
+        lines.append(seen)
     lines += ["---", "", note["body"].rstrip()]
     if note.get("truncated") is True:
         lines.append("[…]")
@@ -405,12 +435,55 @@ def cmd_show(args: argparse.Namespace) -> int:
             print(f"# {row['name']}  [{row['type']}, {row['trust']}]  {row['title']}")
             if topics:
                 print(f"topics: {topics}")
-            print(body)
+            print("\n".join([*media_lines(row_media(row)), body]))
             print()
             continue
         path = Path(row["path"])
         print(path.read_text(encoding="utf-8") if path.exists() else row["body"])
+        held = media_lines(row_media(row))
+        if held:
+            print("\n".join(["Files of this note (open them to see them):", *held]) + "\n")
     return 1 if missing else 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    """Files kept with a note each, then searchable at once by their words (the next
+    ``kb index`` adds the semantic search)."""
+    from kb.curate import DEFAULT_MODEL, runner_from_env
+    from kb.look import add
+
+    if len(args.files) > 1 and (args.title or args.name):
+        print("kb add: --title and --name are for one file at a time.", file=sys.stderr)
+        return 2
+    roots = notes_roots(args)
+    roots[0].mkdir(parents=True, exist_ok=True)
+    fixed = {k: getattr(args, k) for k in ("title", "name", "to", "topics", "type", "trust")}
+    model = args.model or os.environ.get("KB_CURATE_MODEL") or DEFAULT_MODEL
+    files = [f.expanduser() for f in args.files]
+    try:
+        report = add(
+            files,
+            roots[0],
+            lambda: runner_from_env(model),
+            date.today(),
+            readonly_roots=[r for r in roots[1:] if r.is_dir()],
+            fixed=fixed,
+            words=" ".join(args.text.split()),
+        )
+    except ValueError as exc:
+        print(f"kb add: {exc}", file=sys.stderr)
+        return 2
+    present = [r for r in roots if r.exists()]
+    if report.created or report.merged:
+        open_index(args, with_embedder=False).update(load_notes(present), present)
+    lines = [f"kept, new note {line}" for line in report.created]
+    lines += [f"kept, added to {line}" for line in report.merged]
+    lines += [f"not kept: {line}" for line in [*report.dropped, *report.errors]]
+    if report.errors:
+        lines.append("With --title and --text, a file is kept without asking Claude.")
+    data = {k: getattr(report, k) for k in ("created", "merged", "dropped", "errors")}
+    emit(args, data, "\n".join(lines))
+    return 1 if report.errors or not (report.created or report.merged) else 0
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -421,6 +494,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     for note in notes:
         problems = note.problems()
         problems += [f"link to unknown note {link!r}" for link in note.links if link not in names]
+        root = root_of(note.path, roots)
+        if note.media and root is not None:
+            problems += examine(note.media, note.path, root)[1]
         for problem in problems:
             report.append({"path": str(note.path), "problem": problem})
     seen: dict[str, Path] = {}
@@ -617,6 +693,7 @@ def cmd_curate(args: argparse.Namespace) -> int:
         curate_day,
         curate_material,
         runner_from_env,
+        write_report,
     )
 
     day = args.day or date.today() - timedelta(days=1)
@@ -650,6 +727,20 @@ def cmd_curate(args: argparse.Namespace) -> int:
             projects_dir=args.projects,
             readonly_roots=readonly,
         )
+    failed = bool(report.errors) and not (report.created or report.merged)
+    if not args.material and (os.environ.get("KB_CURATE_MEDIA") or "on") != "off":
+        from kb.look import curate_pictures
+
+        # After the notes, and never a reason to curate the whole day again.
+        curate_pictures(
+            day,
+            notes_root,
+            runner,
+            report,
+            (args.transcripts or DEFAULT_TRANSCRIPTS) / day.isoformat(),
+            readonly_roots=readonly,
+        )
+        write_report(report, notes_root, day.isoformat())
     data = {
         "day": day.isoformat(),
         "batches": report.batches,
@@ -661,7 +752,7 @@ def cmd_curate(args: argparse.Namespace) -> int:
         "notes_root": str(notes_root),
     }
     emit(args, data, report.markdown().rstrip())
-    return 1 if report.errors and not (report.created or report.merged) else 0
+    return 1 if failed else 0
 
 
 def cmd_serve(args: argparse.Namespace) -> int:

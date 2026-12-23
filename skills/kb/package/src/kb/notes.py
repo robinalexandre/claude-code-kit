@@ -13,8 +13,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from kb.media import local_ref
+
 FRONT_MATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+# A picture shown in a body, ![what it shows](media/x.png); spaces only inside <…>.
+PICTURE = re.compile(r"!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)")
 HEADING = re.compile(r"^#\s+(.+?)\s*$", re.M)
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 TYPES = (
@@ -45,6 +49,8 @@ class Note:
     valid_from: str | None = None
     valid_until: str | None = None
     links: list[str] = field(default_factory=list)
+    # Pictures and videos: paths from the note's folder or the notes folder (see kb.media).
+    media: list[str] = field(default_factory=list)
     path: Path | None = None
     raw: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -82,6 +88,7 @@ class Note:
             ("valid_from", self.valid_from),
             ("valid_until", self.valid_until),
             ("links", [link for link in self.links if link not in WIKILINK.findall(self.body)]),
+            ("media", [ref for ref in self.media if ref not in body_media(self.body)]),
             *sorted(self.extra.items()),
         ]
         lines = ["---"]
@@ -144,6 +151,8 @@ def parse_note(text: str, path: Path | None = None) -> Note:
         link = link.strip()
         if link and link not in links:
             links.append(link)
+    media = [ref for ref in _strings(meta.get("media")) if local_ref(ref)]
+    media += [ref for ref in body_media(body) if ref not in media]
     known = {
         "name",
         "title",
@@ -156,6 +165,7 @@ def parse_note(text: str, path: Path | None = None) -> Note:
         "valid_from",
         "valid_until",
         "links",
+        "media",
         "metadata",
     }
     return Note(
@@ -170,10 +180,17 @@ def parse_note(text: str, path: Path | None = None) -> Note:
         valid_from=_string(meta.get("valid_from")),
         valid_until=_string(meta.get("valid_until")),
         links=links,
+        media=media,
         path=path,
         raw=text,
         extra={k: v for k, v in meta.items() if k not in known},
     )
+
+
+def body_media(body: str) -> list[str]:
+    """The local pictures a body shows, each once."""
+    refs = [bracketed or plain for bracketed, plain in PICTURE.findall(body)]
+    return list(dict.fromkeys(ref for ref in refs if local_ref(ref)))
 
 
 def load_note(path: Path) -> Note:

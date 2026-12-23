@@ -7,9 +7,11 @@ every search, semantic ones included, answers in a fraction of a second.
 
 Routes, all GET and JSON:
 
-- ``/search?q=…&n=8&type=decision&topic=billing&trust=user&mode=auto|text|hybrid&all=1``
+- ``/search?q=…&n=8&type=decision&topic=billing&trust=user&mode=auto|text|hybrid&all=1&media=1``
 - ``/related?name=…&depth=2``
-- ``/notes/<name>``: one note, front matter and body
+- ``/notes/<name>``: one note, front matter and body, and what pictures it has
+- ``/media/<name>/<n>``: the note's picture or video number ``n`` (0 for the first), as the
+  file itself; a ``Range`` gives a part of it, for a video player
 - ``/stats``
 - ``/graph``: every note with its place on a 3D map, its links, look-alikes and group
   (``kb graph --json``), with its ``rev`` as a strong ``ETag``; ``If-None-Match`` gives 304.
@@ -26,6 +28,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -33,12 +36,13 @@ from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
 from kb.embed import Embedder
 from kb.graph import GraphUnavailable, collect, refresh_map, related, stored_map
-from kb.index import Index, row_extra
+from kb.index import Index, public_media, row_extra, row_media
+from kb.media import Media, MediaError, inspect, root_of
 from kb.notes import load_notes
 
 log = logging.getLogger("kb.serve")
@@ -46,6 +50,8 @@ MAX_LIMIT = 30
 MAX_DEPTH = 4
 MAX_QUERY_CHARS = 1000
 GIT_TIMEOUT = 120
+CHUNK = 64 * 1024
+RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
 class Knowledge:
@@ -136,8 +142,9 @@ class Knowledge:
                 valid_on=valid_on,
                 trust=params.get("trust") or None,
                 mode=mode,
+                media=bool(first(params, "media")),
             )
-        return [h.as_dict() for h in hits]
+        return [{**h.as_dict(), "media": public_media(h.media)} for h in hits]
 
     def related(self, params: dict[str, list[str]]) -> dict[str, Any]:
         name = first(params, "name").strip().lower()
@@ -156,9 +163,27 @@ class Knowledge:
         data = {k: row[k] for k in row.keys() if k not in ("id", "hash", "rank")}
         data["topics"] = json.loads(data["topics"])
         data["extra"] = row_extra(row)
+        data["media"] = public_media(row_media(row))
         # The graph's node carries the whole hash: a reader can tell it is the same file.
         data["rev"] = row["hash"][:12]
         return data
+
+    def media(self, name: str, number: str) -> Media | None:
+        """The file behind ``/media/<name>/<number>``, looked at again now: it must still be
+        a picture inside the notes folder."""
+        with self.lock:
+            row = self.index.get(name.strip().lower())
+        items = row_media(row) if row is not None else []
+        if row is None or not re.fullmatch(r"[0-9]{1,3}", number) or int(number) >= len(items):
+            return None
+        root = root_of(Path(row["path"]), self.roots)
+        path = Path(str(items[int(number)].get("path")))
+        if root is None or root_of(path, [root]) is None:
+            return None
+        try:
+            return inspect(path, root)
+        except (MediaError, OSError):
+            return None
 
     def stats(self) -> dict[str, Any]:
         with self.lock:
@@ -294,12 +319,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(HTTPStatus.NOT_FOUND, {"error": "unknown note"})
                 else:
                     self.reply(HTTPStatus.OK, note)
+            elif url.path.startswith("/media/"):
+                self.reply_media(url.path[len("/media/") :])
             elif url.path == "/stats":
                 self.reply(HTTPStatus.OK, self.knowledge.stats())
             elif url.path == "/graph":
                 self.reply_graph()
             else:
                 self.reply(HTTPStatus.NOT_FOUND, {"error": "no such route"})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
         except ValueError as exc:
             self.reply(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001 - one bad request must not end the server
@@ -327,6 +356,62 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.reply(HTTPStatus.OK, body, {"ETag": etag})
 
+    def reply_media(self, rest: str) -> None:
+        name, _, number = rest.rpartition("/")
+        item = self.knowledge.media(name, number)
+        if item is None:
+            self.reply(HTTPStatus.NOT_FOUND, {"error": "no such picture"})
+            return
+        with item.path.open("rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            headers = {
+                "ETag": f'"{item.rev}"',
+                "Accept-Ranges": "bytes",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            }
+            if etag_matches(self.headers.get("If-None-Match", ""), item.rev):
+                self.head(HTTPStatus.NOT_MODIFIED, item.mime, None, headers)
+                return
+            start, end = 0, size - 1
+            status = HTTPStatus.OK
+            asked = self.headers.get("Range", "")
+            guard = self.headers.get("If-Range", "")
+            if asked and (not guard or etag_matches(guard, item.rev)):
+                part = byte_range(asked, size)
+                if part is False:
+                    headers["Content-Range"] = f"bytes */{size}"
+                    self.head(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, item.mime, 0, headers)
+                    return
+                if part is not None:
+                    start, end = part
+                    status = HTTPStatus.PARTIAL_CONTENT
+                    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            self.head(status, item.mime, end - start + 1, headers)
+            self.send_part(fh, start, end - start + 1)
+
+    def send_part(self, fh: BinaryIO, start: int, length: int) -> None:
+        fh.seek(start)
+        while length > 0:
+            data = fh.read(min(CHUNK, length))
+            if not data:  # The file got shorter meanwhile: the reader must not wait for more.
+                self.close_connection = True
+                return
+            self.wfile.write(data)
+            length -= len(data)
+
+    def head(
+        self, status: HTTPStatus, mime: str, length: int | None, headers: dict[str, str]
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+
     def reply(self, status: HTTPStatus, data: Any, headers: dict[str, str] | None = None) -> None:
         if isinstance(data, bytes):
             body = data
@@ -340,6 +425,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+
+def byte_range(header: str, size: int) -> tuple[int, int] | None | bool:
+    """The first and last byte a ``Range`` asks for; None to send the whole file (several
+    ranges, or something else than bytes), False when the file has no such bytes."""
+    match = RANGE.fullmatch(header.strip())
+    if not match or match.groups() == ("", ""):
+        return None
+    first_byte, last_byte = match.groups()
+    if not first_byte:
+        wanted = int(last_byte)
+        return (max(0, size - wanted), size - 1) if wanted and size else False
+    start = int(first_byte)
+    end = min(int(last_byte), size - 1) if last_byte else size - 1
+    if last_byte and int(last_byte) < start:
+        return None
+    return (start, end) if start < size else False
 
 
 def etag_matches(header: str, rev: str) -> bool:

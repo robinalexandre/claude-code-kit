@@ -67,6 +67,7 @@ curate=off
 model=$(setting KB_CURATE_MODEL)
 engine=$(setting KB_CURATE_ENGINE)
 key=$(setting KB_ANTHROPIC_API_KEY)
+media=$(setting KB_CURATE_MEDIA)
 if ask kb.curate "Curate your Claude Code transcripts into notes every morning (daily-sync)?" y; then
   curate=on
   # The subscription when Claude Code is signed in here; the API for a computer without it.
@@ -89,7 +90,17 @@ if ask kb.curate "Curate your Claude Code transcripts into notes every morning (
     key=${key:-$(setting KB_ANTHROPIC_API_KEY)}
   fi
   model=$(reply kb.curateModel "Claude model for the curation (sonnet, haiku, opus):" "${model:-sonnet}")
+  media_default=y
+  [ "$media" = off ] && media_default=n
+  media=on
+  ask kb.curateMedia "Keep the useful pictures you paste in your sessions too, described by Claude?" "$media_default" || media=off
 fi
+# A setting with no question, written in kb.env by hand: kept as it was.
+media_kept=""
+for kept in KB_MEDIA_MAX_MB; do
+  value=$(setting "$kept")
+  if [ -n "$value" ]; then media_kept="$media_kept$kept=$value"$'\n'; fi
+done
 
 # A server with the whole index (a hub in front of kb serve) for a computer that cannot run the
 # semantic model; the token is read hidden and kept in its own file, never with the answers.
@@ -130,6 +141,8 @@ fi
   [ -n "$model" ] && printf 'KB_CURATE_MODEL=%s\n' "$model"
   [ -n "$engine" ] && printf 'KB_CURATE_ENGINE=%s\n' "$engine"
   [ -n "$key" ] && printf 'KB_ANTHROPIC_API_KEY=%s\n' "$key"
+  [ -n "$media" ] && printf 'KB_CURATE_MEDIA=%s\n' "$media"
+  printf '%s' "$media_kept"
   if [ -n "$remote_url" ]; then
     printf 'KB_REMOTE_URL=%s\n' "$remote_url"
     printf 'KB_REMOTE_SPACE=%s\n' "${remote_space:-all}"

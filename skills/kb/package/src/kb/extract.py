@@ -8,6 +8,8 @@ dropped, and anything that looks like a secret is replaced before it is written.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -19,9 +21,15 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from kb.media import TYPES, max_bytes, sniff
 from kb.notes import slugify
 
 MAX_MESSAGE_CHARS = 3000
+# The pictures the user pasted that day, and where each one comes from.
+PICTURES = "media"
+PICTURES_LIST = "pictures.json"
+MIN_PICTURE_BYTES = 4000
+CONTEXT_CHARS = 600
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SYNC_LOG = "config-sync.md"
 # Folders of the config sync whose changes mean something happened to the user: reminders
@@ -50,6 +58,15 @@ INJECTED = re.compile(
 
 
 @dataclass
+class Pasted:
+    """A picture the user pasted in a prompt."""
+
+    data: bytes
+    turn: int  # the turn of the session it came with
+    file: str = ""
+
+
+@dataclass
 class Session:
     id: str
     repo: str
@@ -58,6 +75,7 @@ class Session:
     started: datetime | None
     ended: datetime | None
     turns: list[dict[str, Any]] = field(default_factory=list)
+    pictures: list[Pasted] = field(default_factory=list)
     tools: Counter = field(default_factory=Counter)
     files_edited: list[str] = field(default_factory=list)
     prs: list[str] = field(default_factory=list)
@@ -104,7 +122,7 @@ def extract_day(
     sessions.sort(key=lambda s: (s.repo, s.started or start))
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = 0
+    written = write_pictures(sessions, out_dir)
     for session in sessions:
         text = render_session(session)
         target = out_dir / f"{slugify(session.repo, 40)}--{session.id[:8]}.md"
@@ -118,6 +136,46 @@ def extract_day(
         (out_dir / SYNC_LOG).write_text(sync_log, encoding="utf-8")
         written += len(sync_log.encode("utf-8"))
     return DaySummary(day, sessions, raw_total, written, out_dir)
+
+
+def write_pictures(sessions: list[Session], out_dir: Path) -> int:
+    """The day's pasted pictures as files, each once (a resumed session repeats them), with
+    the prompt and the reply around each in ``pictures.json``. Returns the bytes written."""
+    folder = out_dir / PICTURES
+    listed: list[dict[str, str]] = []
+    seen: dict[str, str] = {}
+    written = 0
+    for session in sessions:
+        for number, picture in enumerate(session.pictures, 1):
+            digest = hashlib.sha256(picture.data).hexdigest()
+            if digest in seen:
+                picture.file = seen[digest]
+                continue
+            kind = sniff(picture.data[:64])
+            assert kind is not None
+            suffix = TYPES[kind][2][0]
+            picture.file = seen[digest] = f"{slugify(session.id[:8])}-{number}{suffix}"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / picture.file).write_bytes(picture.data)
+            written += len(picture.data)
+            turn = session.turns[picture.turn]
+            reply = next((t for t in session.turns[picture.turn + 1 :] if t["text"]), None)
+            answered = reply is not None and reply["role"] == "assistant"
+            listed.append(
+                {
+                    "file": picture.file,
+                    "session": session.id,
+                    "repo": session.repo,
+                    "at": _fmt(turn["at"]),
+                    "prompt": turn["text"][:CONTEXT_CHARS],
+                    "reply": reply["text"][:CONTEXT_CHARS] if reply and answered else "",
+                }
+            )
+    if listed:
+        (folder / PICTURES_LIST).write_text(
+            json.dumps(listed, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    return written
 
 
 def config_sync_log(day: date, sync_dir: Path) -> str:
@@ -222,6 +280,7 @@ def _add_turn(session: Session, kind: str, message: dict[str, Any], stamp: datet
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
     texts: list[str] = []
     tools: list[str] = []
+    pictures: list[bytes] = []
     for block in blocks:
         if not isinstance(block, dict):
             continue
@@ -238,16 +297,38 @@ def _add_turn(session: Session, kind: str, message: dict[str, Any], stamp: datet
                     session.files_edited.append(target)
         elif btype == "tool_result":
             session.tool_results += 1
+        elif btype == "image" and kind == "user":
+            data = _picture(block)
+            if data:
+                pictures.append(data)
     text = clean("\n".join(texts))
     if kind == "user":
-        if not text:
+        if not text and not pictures:
             return
+        session.pictures += [Pasted(data, len(session.turns)) for data in pictures]
         session.user_messages += 1
     else:
         if not text and not tools:
             return
         session.assistant_messages += 1
-    session.turns.append({"role": kind, "at": stamp, "text": text, "tools": tools})
+    session.turns.append(
+        {"role": kind, "at": stamp, "text": text, "tools": tools, "pictures": len(pictures)}
+    )
+
+
+def _picture(block: dict[str, Any]) -> bytes | None:
+    """The bytes of an image block, when it is a picture kb could keep and not an icon."""
+    source = block.get("source")
+    if not isinstance(source, dict) or source.get("type") != "base64":
+        return None
+    try:
+        data = base64.b64decode(str(source.get("data") or ""), validate=True)
+    except ValueError:
+        return None
+    if not MIN_PICTURE_BYTES <= len(data) <= max_bytes():
+        return None
+    kind = sniff(data[:64])
+    return data if kind and TYPES[kind][0] == "image" else None
 
 
 def clean(text: str) -> str:
@@ -287,7 +368,9 @@ def render_session(session: Session) -> str:
             lines.append("")
             last_tools = []
         who = "User" if turn["role"] == "user" else "Assistant"
-        lines.append(f"**{who} ({turn['at'].strftime('%H:%M')}):** {turn['text']}")
+        pasted = turn.get("pictures", 0)
+        note = f"[{pasted} picture{'s' if pasted > 1 else ''} pasted] " if pasted else ""
+        lines.append(f"**{who} ({turn['at'].strftime('%H:%M')}):** {note}{turn['text']}")
         if turn["role"] == "assistant" and turn["tools"]:
             lines.append(f"_[tools: {_fold(turn['tools'])}]_")
         lines.append("")
