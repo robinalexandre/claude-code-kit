@@ -93,11 +93,11 @@ if ask kb.curate "Curate your Claude Code transcripts into notes every morning (
   media_default=y
   [ "$media" = off ] && media_default=n
   media=on
-  ask kb.curateMedia "Keep the few useful pictures you paste in your sessions too, described by Claude?" "$media_default" || media=off
+  ask kb.curateMedia "Keep the useful pictures you paste in your sessions too, described by Claude?" "$media_default" || media=off
 fi
-# Settings with no question, written in kb.env by hand: kept as they were.
+# A setting with no question, written in kb.env by hand: kept as it was.
 media_kept=""
-for kept in KB_CURATE_MEDIA_MAX KB_MEDIA_MAX_MB; do
+for kept in KB_MEDIA_MAX_MB; do
   value=$(setting "$kept")
   if [ -n "$value" ]; then media_kept="$media_kept$kept=$value"$'\n'; fi
 done

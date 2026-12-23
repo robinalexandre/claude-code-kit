@@ -143,8 +143,8 @@ secrets redacted), then Claude reads them and proposes notes to create or merge,
 the notes folder with a report in `<notes folder>/.curator/<day>.md`. Review
 that report when the user asks what was learned, and fix or delete a note they disagree with.
 The pictures come next: each file of `media/` with no note gets one, and of the images the user
-pasted that day, Claude keeps the few still useful in months (a diagram, a plan, a chosen
-design; not the screenshot of a bug), five at most, in the same report. `KB_CURATE_MEDIA=off`
+pasted that day, Claude keeps every one still useful in months (a diagram, a plan, a chosen
+design; not the screenshot of a bug), with no limit on how many, in the same report. `KB_CURATE_MEDIA=off`
 in `~/.claude/kb/kb.env` stops this part.
 Then `kb link --apply` links the notes that read alike (report in
 `<notes folder>/.curator/<day>-links.md`) and `kb site` rebuilds the page.

@@ -729,7 +729,7 @@ def cmd_curate(args: argparse.Namespace) -> int:
         )
     failed = bool(report.errors) and not (report.created or report.merged)
     if not args.material and (os.environ.get("KB_CURATE_MEDIA") or "on") != "off":
-        from kb.look import DEFAULT_MAX_KEPT, curate_pictures
+        from kb.look import curate_pictures
 
         # After the notes, and never a reason to curate the whole day again.
         curate_pictures(
@@ -739,7 +739,6 @@ def cmd_curate(args: argparse.Namespace) -> int:
             report,
             (args.transcripts or DEFAULT_TRANSCRIPTS) / day.isoformat(),
             readonly_roots=readonly,
-            max_kept=int(os.environ.get("KB_CURATE_MEDIA_MAX") or DEFAULT_MAX_KEPT),
         )
         write_report(report, notes_root, day.isoformat())
     data = {

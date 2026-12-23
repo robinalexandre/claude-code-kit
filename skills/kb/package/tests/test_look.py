@@ -196,7 +196,9 @@ def test_extract_keeps_the_pasted_pictures_once(tmp_path: Path):
     assert "[1 picture pasted] look 0" in text and "[1 picture pasted] look 1" not in text
 
 
-def test_a_morning_keeps_few_pasted_pictures_and_every_loose_file(root: Path, tmp_path: Path):
+def test_a_morning_keeps_the_useful_pasted_pictures_and_every_loose_file(
+    root: Path, tmp_path: Path
+):
     out = tmp_path / "out"
     shots = [png(seed=i, pad=5000) for i in range(4)]
     extract_day(DAY, projects(tmp_path, *shots), out, sync_dir=tmp_path / "none")
@@ -213,12 +215,11 @@ def test_a_morning_keeps_few_pasted_pictures_and_every_loose_file(root: Path, tm
         ],
     )
     report = Report(DAY)
-    look.curate_pictures(DAY, root, claude, report, out / "2026-10-22", max_kept=2)
+    look.curate_pictures(DAY, root, claude, report, out / "2026-10-22")
     assert load_note(root / "boiler.md").media == ["media/boiler.png"] and not loose.exists()
     assert load_note(root / "router.md").media == ["media/router.png"]
     assert "session:abcd1234" in load_note(root / "router.md").source
-    assert (root / "plan-3.md").exists() and not (root / "plan-4.md").exists()
-    assert any("over the cap of 2" in d for d in report.dropped)
+    assert (root / "plan-3.md").exists() and (root / "plan-4.md").exists()
     assert "worth nothing once the session ends" in claude.calls[1][0]
     assert "The user's prompt: look 0" in claude.calls[1][1]
 
@@ -236,7 +237,31 @@ def test_a_morning_keeps_few_pasted_pictures_and_every_loose_file(root: Path, tm
     assert "no network" in report.errors[0] and (out / "2026-10-22" / "media").exists()
     claude = Claude()
     look.curate_pictures(DAY, root, claude, Report(DAY), out / "2026-10-22")
-    assert [len(shown) for _, _, shown in claude.calls] == [2]
+    assert [len(shown) for _, _, shown in claude.calls] == [1], "only the one it skipped"
+
+
+def test_a_day_with_many_pictures_keeps_them_all(root: Path, tmp_path: Path):
+    out = tmp_path / "out"
+    shots = [png(seed=i, pad=5000) for i in range(45)]
+    extract_day(DAY, projects(tmp_path, *shots), out, sync_dir=tmp_path / "none")
+    (root / "media").mkdir()
+    for i in range(35):
+        (root / "media" / f"loose-{i}.png").write_bytes(png(seed=100 + i))
+    calls = []
+
+    def keep_all(system, material, shown=()):
+        calls.append(len(shown))
+        return json.dumps(
+            [
+                seen(n, name=f"c{len(calls)}-{n}", title=f"Plan {len(calls)} {n}")
+                for n in range(1, len(shown) + 1)
+            ]
+        )
+
+    report = Report(DAY)
+    look.curate_pictures(DAY, root, keep_all, report, out / "2026-10-22")
+    assert len(report.created) == 80 and not report.dropped and not report.errors
+    assert sum(calls) == 80 and max(calls) == look.CALL_PICTURES
 
 
 def test_many_pictures_go_in_several_calls(root: Path, tmp_path: Path, monkeypatch):

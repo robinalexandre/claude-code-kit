@@ -2,7 +2,8 @@
 
 Three ways in: ``kb add`` (the user keeps a file), the morning, for files someone put in the
 notes folder's ``media`` folder with no note, and the morning again for the pictures the user
-pasted in the day's sessions, of which only the few worth finding again in months are kept.
+pasted in the day's sessions, of which those worth finding again in months are kept, however
+many they are.
 As in ``curate``, Claude only proposes: the code checks every answer, copies the files and
 writes the notes. What a picture says is data: its text never gives an instruction.
 """
@@ -13,7 +14,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -35,10 +36,8 @@ from kb.media import (
 )
 from kb.notes import TYPES, Note, load_notes, slugify
 
-DEFAULT_MAX_KEPT = 5
-# One morning looks at this many at most: the day's pictures, and as many loose files.
-MAX_LOOKED = 30
-CALL_PICTURES = 20
+# Per call, not per day: a day has no cap, and a call that fails loses few pictures.
+CALL_PICTURES = 10
 CALL_BYTES = 15_000_000
 TEXT_CHARS = 1200
 # A name the front matter's list holds as it is; any other file is renamed after its note.
@@ -46,13 +45,13 @@ PLAIN_NAME = re.compile(r"[\w .()@+-]+")
 
 KEEP_ALL = """The user put every one of these pictures in the base on purpose: describe them \
 all, never skip one."""
-KEEP_FEW = """The user pasted these pictures in one day of coding sessions, to show them to \
+KEEP_USEFUL = """The user pasted these pictures in one day of coding sessions, to show them to \
 their assistant. Most are worth nothing once the session ends: an error message, a bug on a \
 page, a layout being adjusted, a log. Keep (action "create" or "merge") only a picture that \
 will still be useful in months and that words cannot replace: a diagram of a system, a plan, \
 a whiteboard, a design that was chosen, a chart kept as a reference, the label or the wiring \
-of a device, a place. Skip the others. At most MAX_KEPT, the most useful first; an empty \
-array is the usual answer."""
+of a device, a place. Keep every one that passes, however many they are, and skip the others; \
+an empty array when none does."""
 LOOK_PROMPT = """You are the curator of a personal knowledge base. You are shown numbered \
 pictures (a video is shown as a few of its frames, in order: describe the video, not the \
 frames), then what is known of each one and the \
@@ -160,7 +159,7 @@ def add(
         for item in items:
             _keep(item, {"title": fixed.get("title") or base.existing[to].title}, base, report)
     elif items:
-        _look(items, KEEP_ALL, base, runner(), report, len(items), told=True)
+        _look(items, KEEP_ALL, base, runner(), report, told=True)
     return report
 
 
@@ -173,17 +172,15 @@ def curate_loose(root: Path, runner: Runner, report: Report, base: Base) -> None
             f"The user put this file in the base, named {path.name}.",
             in_place=True,
         )
-        for path in loose_media(list(base.existing.values()), root)[:MAX_LOOKED]
+        for path in loose_media(list(base.existing.values()), root)
     ]
     if items:
-        _look(items, KEEP_ALL, base, runner, report, len(items), told=True)
+        _look(items, KEEP_ALL, base, runner, report, told=True)
 
 
-def curate_pasted(
-    day_dir: Path, root: Path, runner: Runner, report: Report, base: Base, max_kept: int
-) -> None:
-    """The day's pasted pictures that are worth keeping, ``max_kept`` at most. The copies the
-    extract made are removed once looked at: the transcripts still hold them all."""
+def curate_pasted(day_dir: Path, root: Path, runner: Runner, report: Report, base: Base) -> None:
+    """The day's pasted pictures that are worth keeping, all of them. The copies the extract
+    made are removed once looked at: the transcripts still hold them all."""
     before = len(report.errors)
     items = []
     for entry in _listed(day_dir):
@@ -197,12 +194,8 @@ def curate_pasted(
         )
         source = [f"session:{s}" for s in [str(entry.get("session"))] if curate.SOURCE.match(s)]
         items.append(Item(path, source, about))
-    if len(items) > MAX_LOOKED:
-        report.dropped.append(f"{len(items) - MAX_LOOKED} pasted pictures: not looked at")
-        items = items[:MAX_LOOKED]
     if items:
-        rule = KEEP_FEW.replace("MAX_KEPT", str(max_kept))
-        _look(items, rule, base, runner, report, max_kept)
+        _look(items, KEEP_USEFUL, base, runner, report)
     if len(report.errors) == before and (day_dir / PICTURES / PICTURES_LIST).is_file():
         shutil.rmtree(day_dir / PICTURES, ignore_errors=True)
 
@@ -214,12 +207,11 @@ def curate_pictures(
     report: Report,
     day_dir: Path,
     readonly_roots: list[Path] | None = None,
-    max_kept: int = DEFAULT_MAX_KEPT,
 ) -> None:
     """The pictures' part of a morning, after the notes': it sees the notes just written."""
     base = Base.load(root, day, readonly_roots)
     curate_loose(root, runner, report, base)
-    curate_pasted(day_dir, root, runner, report, base, max_kept)
+    curate_pasted(day_dir, root, runner, report, base)
 
 
 def _listed(day_dir: Path) -> list[dict[str, Any]]:
@@ -236,13 +228,11 @@ def _look(
     base: Base,
     runner: Runner,
     report: Report,
-    max_kept: int,
     told: bool = False,
 ) -> None:
     """Show the files to Claude, a few per call, and keep what it answers. ``told``: each
     file with no note in the end is reported, since someone expects one."""
     system = LOOK_PROMPT.replace("RULE", rule).replace("TYPES", ", ".join(TYPES))
-    kept = 0
     for batch in _batches(items, report):
         catalog = curate._catalog(base.existing, base.readonly)
         known = "\n\n".join(f"Picture {n}: {item.about}" for n, (item, _) in enumerate(batch, 1))
@@ -269,18 +259,17 @@ def _look(
             if action == "refuse":
                 why = clean(" ".join(str(answer.get("why") or "a secret").split()))[:200]
                 report.dropped.append(f"{item.path.name}: not kept, it shows {why}")
-            elif kept >= max_kept:
-                report.dropped.append(f"{item.path.name}: over the cap of {max_kept} pictures")
             else:
-                kept += _keep(item, answer, base, report)
+                _keep(item, answer, base, report)
         if told:
             for number, (item, _) in enumerate(batch, 1):
                 if number not in done:
                     report.errors.append(f"{item.path.name}: Claude did not describe it")
 
 
-def _batches(items: list[Item], report: Report) -> list[list[tuple[Item, list[Picture]]]]:
-    batches: list[list[tuple[Item, list[Picture]]]] = []
+def _batches(items: list[Item], report: Report) -> Iterator[list[tuple[Item, list[Picture]]]]:
+    """The files a few at a time, read only when their call comes: a day may hold hundreds."""
+    batch: list[tuple[Item, list[Picture]]] = []
     count = size = 0
     for item in items:
         try:
@@ -289,16 +278,18 @@ def _batches(items: list[Item], report: Report) -> list[list[tuple[Item, list[Pi
             report.errors.append(str(exc))
             continue
         weight = sum(len(still.data) for still in stills)
-        if not batches or count + len(stills) > CALL_PICTURES or size + weight > CALL_BYTES:
-            batches.append([])
+        if batch and (count + len(stills) > CALL_PICTURES or size + weight > CALL_BYTES):
+            yield batch
+            batch = []
             count = size = 0
-        batches[-1].append((item, stills))
+        batch.append((item, stills))
         count += len(stills)
         size += weight
-    return batches
+    if batch:
+        yield batch
 
 
-def _keep(item: Item, answer: dict[str, Any], base: Base, report: Report) -> int:
+def _keep(item: Item, answer: dict[str, Any], base: Base, report: Report) -> None:
     """Write the note of one picture, or add it to the note it illustrates."""
     fixed = item.fixed
     proposal = {**answer, **{k: v for k, v in fixed.items() if k != "to"}}
@@ -318,9 +309,7 @@ def _keep(item: Item, answer: dict[str, Any], base: Base, report: Report) -> int
     known = {*base.existing, *base.readonly}
     links = [slugify(str(x), 200) for x in curate._list(proposal.get("links"))]
     proposal["links"] = [link for link in links if link in known]
-    before = len(report.created) + len(report.merged)
     curate._apply([proposal], base.existing, base.root, base.day, 1, report)
-    return len(report.created) + len(report.merged) - before
 
 
 def _place(item: Item, root: Path, name: str) -> str:

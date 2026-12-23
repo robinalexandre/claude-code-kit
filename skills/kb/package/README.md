@@ -79,9 +79,10 @@ notes folder, and never leaves it.
 - **Videos**: Claude sees up to six frames, taken by `ffmpeg`, and never the sound. Without
   `ffmpeg`, `kb add` takes a video with `--title` and `--text`.
 - **Every morning**, after the notes, each file of `media/` that no note names gets one, and the
-  images the user pasted in the day's sessions are looked at (30 at most): the few that will
-  still be useful in months are kept, five a day (`KB_CURATE_MEDIA_MAX`), each in a new note or
-  in the one it illustrates; the others are left where they were. The day's report lists them.
+  images the user pasted in the day's sessions are all looked at: every one that will still be
+  useful in months is kept, with no limit on how many, each in a new note or in the one it
+  illustrates; the others are left where they were. The day's report lists them. Claude sees
+  ten pictures per call, so a day with many of them takes more calls.
   `KB_CURATE_MEDIA=off` stops both.
 - **Secrets**: Claude is told to refuse a picture that shows a password, a key, a token, a
   payment card or an identity document, and what it writes goes through the same filter as the
@@ -149,7 +150,7 @@ is where the curator writes) / `KB_NOTES` (several folders separated by the OS p
 `KB_CURATE_ENGINE` (`subscription`, the default, or `api` with `KB_ANTHROPIC_API_KEY`, else
 `ANTHROPIC_API_KEY`),
 `KB_CURATE_MAX` (new notes per day, default 15), `KB_CURATE_MEDIA` (`off`: no pictures in the
-morning), `KB_CURATE_MEDIA_MAX` (pasted pictures kept per day, default 5), `KB_MEDIA_MAX_MB`
+morning), `KB_MEDIA_MAX_MB`
 (a file's size at most, default 25), `KB_LINK` (`off` stops the morning linking),
 `KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run). Every
 command takes `--json` for other programs and agents.
