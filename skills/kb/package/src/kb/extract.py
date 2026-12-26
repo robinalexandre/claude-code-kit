@@ -51,7 +51,7 @@ SECRET = re.compile(
     r"[^\s\"']{6,}"
     r"|(?P<p3>--(?i:password|passwd|secret|token|api[_-]?key)[= ]\s*[\"']?)[^\s\"']{6,}"
 )
-SPEAKER = re.compile(r"^(\W*?)\*\*(?=\W*(?:User|Assistant)\b)", re.MULTILINE | re.IGNORECASE)
+SPEAKER = re.compile(r"(?:\*\*|__)(?=\W{0,9}(?:User|Assistant)\b)", re.IGNORECASE)
 INJECTED = re.compile(
     r"<(system-reminder|local-command-caveat|local-command-stdout|command-name|command-message"
     r"|command-args|task-notification|pasted_content[^>]*)>[\s\S]*?</\1>"
@@ -365,7 +365,7 @@ def clean(text: str) -> str:
 def _quoted(text: str) -> str:
     """A page quoted in a message may hold a line that looks like the user's own turn: what the
     user says is trusted, so such a line must not pass for one."""
-    return SPEAKER.sub(r"\1\\*\\*", text)
+    return SPEAKER.sub(r"\\*\\*", text)
 
 
 def render_session(session: Session) -> str:
