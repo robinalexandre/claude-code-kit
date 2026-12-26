@@ -51,7 +51,7 @@ SECRET = re.compile(
     r"[^\s\"']{6,}"
     r"|(?P<p3>--(?i:password|passwd|secret|token|api[_-]?key)[= ]\s*[\"']?)[^\s\"']{6,}"
 )
-SPEAKER = re.compile(r"(?:\*\*|__)(?=\W{0,9}(?:User|Assistant)\b)", re.IGNORECASE)
+SPEAKER = re.compile(r"(?:\*\*|__)(?=[\W_]*(?:User|Assistant)(?![A-Za-z0-9]))", re.IGNORECASE)
 INJECTED = re.compile(
     r"<(system-reminder|local-command-caveat|local-command-stdout|command-name|command-message"
     r"|command-args|task-notification|pasted_content[^>]*)>[\s\S]*?</\1>"
