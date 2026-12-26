@@ -273,9 +273,11 @@ def _dashed(project: str, day: Day) -> str:
     """The name Cursor gives a project's folder, its path with dashes, without the part
     every project here shares."""
     for root in (day.dev_root, day.home):
-        prefix = re.sub(r"[^A-Za-z0-9]+", "-", str(root)).strip("-") + "-"
-        if project.startswith(prefix):
-            return project[len(prefix) :]
+        prefix = re.sub(r"[^A-Za-z0-9]+", "-", "/".join(root.parts[1:])).strip("-") + "-"
+        # On Windows the drive may come first: c-Users-…
+        shared = re.match(rf"(?:[a-z]-)?{re.escape(prefix)}", project, re.IGNORECASE)
+        if shared:
+            return project[shared.end() :]
     return project
 
 

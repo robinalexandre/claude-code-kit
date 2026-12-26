@@ -114,11 +114,11 @@ def test_codex_threads_are_read_without_the_context_it_injects(home: Path):
     [session] = extract(home).sessions
     assert (session.agent, session.repo, session.branch) == ("codex", "shop", "feat/cart")
     assert (session.user_messages, session.files_edited) == (1, ["src/cart.py"])
-    text = (home / "out" / DAY.isoformat() / "shop--codex-e05b5234.md").read_text()
+    text = (home / "out" / DAY.isoformat() / "shop--codex-e05b5234.md").read_text("utf-8")
     assert "agent: codex" in text and "The cart is kept." in text
     assert "ghp_abcdefghijkl1234" not in text
     assert "injected context" not in text and "the day after" not in text
-    index = (home / "out" / DAY.isoformat() / "index.md").read_text()
+    index = (home / "out" / DAY.isoformat() / "index.md").read_text("utf-8")
     assert "1 prompts · codex, branch feat/cart" in index
 
 
