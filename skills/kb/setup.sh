@@ -51,8 +51,8 @@ if [ "${1:-}" = upgrade ]; then
 fi
 
 echo "kb keeps your knowledge as Markdown notes, indexed for text, semantic and link search, and recalls"
-echo "them at session start and on each prompt. With daily-sync, it also curates each day's Claude Code"
-echo "transcripts into notes every morning."
+echo "them at session start and on each prompt. With daily-sync, it also curates each day's coding"
+echo "sessions (Claude Code, Codex, Cursor, Copilot, Gemini CLI, OpenCode) into notes every morning."
 default="$HOME/.claude/knowledge"
 [ -d "$HOME/.claude-sync/.git" ] && default="$HOME/.claude-sync/knowledge"
 notes=$(reply kb.notes "Folder of your notes (in your config sync, every computer gets them):" "$(setting KB_NOTES)")
@@ -68,7 +68,7 @@ model=$(setting KB_CURATE_MODEL)
 engine=$(setting KB_CURATE_ENGINE)
 key=$(setting KB_ANTHROPIC_API_KEY)
 media=$(setting KB_CURATE_MEDIA)
-if ask kb.curate "Curate your Claude Code transcripts into notes every morning (daily-sync)?" y; then
+if ask kb.curate "Curate your coding sessions, whichever agent they are with, into notes every morning (daily-sync)?" y; then
   curate=on
   # The subscription when Claude Code is signed in here; the API for a computer without it.
   if [ -z "$engine" ]; then

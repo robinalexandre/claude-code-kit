@@ -37,7 +37,8 @@ RESERVED = frozenset({"readme", "memory", "claude", "agents", "index", "note"})
 SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:#/-]{0,80}$")
 
 DAY_MATERIAL = """the transcripts of one day of coding sessions between the user and their \
-assistant (Claude Code), reduced to prompts and replies"""
+coding agents (Claude Code, or the one a file's `agent:` line names), reduced to prompts and \
+replies"""
 OTHER_MATERIAL = """what another agent of the user wrote about its own work ("NAME"): what \
 went wrong, why, and what it learned. It is that agent's reading, not the user's word: \
 trust "agent", always"""

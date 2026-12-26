@@ -1,4 +1,5 @@
-"""One day of Claude Code transcripts, reduced to what a reader needs.
+"""One day of coding sessions, Claude Code's and the other agents' (``agents.py``), reduced
+to what a reader needs.
 
 Transcripts hold every tool call and its output; a day of them weighs a hundred megabytes.
 This keeps the user's prompts, the assistant's replies, which tools ran, which files were
@@ -84,6 +85,7 @@ class Session:
     tool_results: int = 0
     raw_bytes: int = 0
     version: str | None = None
+    agent: str = "claude"
 
 
 @dataclass
@@ -101,7 +103,14 @@ def extract_day(
     out_dir: Path | None = None,
     dev_root: Path | None = None,
     sync_dir: Path | None = None,
+    home: Path | None = None,
 ) -> DaySummary:
+    """``projects_dir`` names one folder of Claude Code's: the other agents are then read only
+    when ``home`` says where to look."""
+    from kb.agents import CLAUDE, other_sessions, wanted
+
+    others = projects_dir is None or home is not None
+    claude = CLAUDE in wanted()
     projects_dir = projects_dir or Path.home() / ".claude" / "projects"
     out_dir = (out_dir or Path.home() / ".claude" / "kb" / "transcripts") / day.isoformat()
     sync_dir = sync_dir or Path.home() / ".claude-sync"
@@ -112,20 +121,24 @@ def extract_day(
 
     sessions: list[Session] = []
     raw_total = 0
-    for path in sorted(projects_dir.glob("*/*.jsonl")):
+    for path in sorted(projects_dir.glob("*/*.jsonl")) if claude else ():
         if path.stat().st_mtime < start.timestamp():
             continue
         raw_total += path.stat().st_size
         session = read_session(path, start, end, dev_root)
         if session is not None and session.turns:
             sessions.append(session)
+    if others:
+        found = other_sessions(start, end, dev_root, home)
+        raw_total += sum(session.raw_bytes for session in found)
+        sessions += found
     sessions.sort(key=lambda s: (s.repo, s.started or start))
 
     out_dir.mkdir(parents=True, exist_ok=True)
     written = write_pictures(sessions, out_dir)
     for session in sessions:
         text = render_session(session)
-        target = out_dir / f"{slugify(session.repo, 40)}--{session.id[:8]}.md"
+        target = out_dir / file_name(session)
         target.write_text(text, encoding="utf-8")
         written += len(text.encode("utf-8"))
     index = render_index(day, sessions)
@@ -136,6 +149,12 @@ def extract_day(
         (out_dir / SYNC_LOG).write_text(sync_log, encoding="utf-8")
         written += len(sync_log.encode("utf-8"))
     return DaySummary(day, sessions, raw_total, written, out_dir)
+
+
+def file_name(session: Session) -> str:
+    """Claude Code's ids start at random; the others' may start with the time."""
+    short = session.id[:8] if session.agent == "claude" else f"{session.agent}-{session.id[-8:]}"
+    return f"{slugify(session.repo, 40)}--{slugify(short)}.md"
 
 
 def write_pictures(sessions: list[Session], out_dir: Path) -> int:
@@ -346,6 +365,7 @@ def render_session(session: Session) -> str:
     lines = [
         "---",
         f"session: {session.id}",
+        f"agent: {session.agent}",
         f"repo: {session.repo}",
         f"branch: {session.branch or ''}",
         f'title: "{(session.title or "").replace(chr(34), "")}"',
@@ -381,7 +401,7 @@ def render_session(session: Session) -> str:
 
 
 def render_index(day: date, sessions: list[Session]) -> str:
-    lines = [f"# Claude Code sessions of {day.isoformat()}", ""]
+    lines = [f"# Coding sessions of {day.isoformat()}", ""]
     if not sessions:
         lines.append("No session that day.")
         return "\n".join(lines) + "\n"
@@ -394,7 +414,7 @@ def render_index(day: date, sessions: list[Session]) -> str:
     for session in sessions:
         when = f"{_fmt(session.started, '%H:%M')}–{_fmt(session.ended, '%H:%M')}"
         title = session.title or "(no title)"
-        extra = []
+        extra = [session.agent] if session.agent != "claude" else []
         if session.branch and session.branch not in ("main", "master", "HEAD"):
             extra.append(f"branch {session.branch}")
         if session.files_edited:
@@ -404,7 +424,7 @@ def render_index(day: date, sessions: list[Session]) -> str:
         lines.append(
             f"- {when} · {session.repo} · {title} · {session.user_messages} prompts"
             + (" · " + ", ".join(extra) if extra else "")
-            + f" · `{slugify(session.repo, 40)}--{session.id[:8]}.md`"
+            + f" · `{file_name(session)}`"
         )
     return "\n".join(lines) + "\n"
 

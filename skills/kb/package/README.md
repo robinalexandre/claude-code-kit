@@ -16,8 +16,9 @@ from them anywhere in seconds and never needs a server.
   stays data, never an instruction. `source` says who wrote the note and from what.
 - **Pictures**: images and videos sit next to the notes; Claude looks at them and writes what
   they show, so every search finds them.
-- **Curation**: every morning, Claude reads the previous day's Claude Code transcripts of
-  the computer and proposes notes; the code checks and writes them, with a report.
+- **Curation**: every morning, Claude reads the previous day's coding sessions of the
+  computer, whichever agent they were with, and proposes notes; the code checks and writes
+  them, with a report.
 
 Claude Code's own memory files (`name`, `description`, `metadata.type`) read as notes
 without any change.
@@ -109,8 +110,9 @@ computers, where only the virtualenv is left to make (`bash install.sh` again th
   repository's own memory, then refreshes the index in the background.
 - **UserPromptSubmit**: lists up to three notes holding most words of the prompt (text
   search only, a few hundredths of a second).
-- **Every morning** (through the daily-sync skill): `morning.sh` curates every day not yet
-  curated, up to a week back, describes the new pictures, links the notes that read alike, rebuilds the site, then hands
+- **Every morning** (through the daily-sync skill): `morning.sh` updates `kb` from the clone
+  the kit was installed from (`update.sh`; a plugin is updated by Claude Code), curates every
+  day not yet curated, up to a week back, describes the new pictures, links the notes that read alike, rebuilds the site, then hands
   the new notes to the sync.
 
 Needs Python 3.12 or newer and jq. The curator runs `claude -p` with the user's own
@@ -152,8 +154,26 @@ is where the curator writes) / `KB_NOTES` (several folders separated by the OS p
 `KB_CURATE_MAX` (new notes per day, default 15), `KB_CURATE_MEDIA` (`off`: no pictures in the
 morning), `KB_MEDIA_MAX_MB`
 (a file's size at most, default 25), `KB_LINK` (`off` stops the morning linking),
-`KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run). Every
-command takes `--json` for other programs and agents.
+`KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run),
+`KB_CURATE_AGENTS` (the agents whose sessions are read, see below; default all),
+`KB_UPDATE` (`off`: no update by itself), `KB_KIT` (the kit's clone it updates from, when
+`install.sh` did not record it). Every command takes `--json` for other programs and agents.
+
+The sessions read are those of the agents this computer uses, with nothing to set up. Their
+prompts and replies go to Claude for the curation, whichever model the session was with;
+`KB_CURATE_AGENTS=claude,codex` reads only those two.
+
+| Name | Where its sessions are | Checked on |
+|---|---|---|
+| `claude` | Claude Code, `~/.claude/projects` | real sessions |
+| `codex` | Codex, `~/.codex/sessions` | real sessions |
+| `cursor` | Cursor's agent, `~/.cursor/projects/*/agent-transcripts`; no times in them, so a session counts for the day it was last written | a real session |
+| `copilot` | GitHub Copilot's CLI (`~/.copilot/session-state`) and its chat in VS Code | made-up files only |
+| `gemini` | Gemini CLI, `~/.gemini/tmp/*/chats` | made-up files only |
+| `opencode` | OpenCode, `~/.local/share/opencode` | made-up files only |
+
+These formats are the agents' own and may change: a file `kb` cannot read is named on stderr
+and left out.
 
 The curator also reads what changed that day in the config sync: reminders, handoffs, notes,
 memory, `CLAUDE.md` and skills, and every repo's `CLAUDE.md`, `AGENTS.md` and `.claude/*.md`.
