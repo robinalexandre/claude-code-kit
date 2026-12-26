@@ -30,7 +30,9 @@ KB=$(ls "$BIN"/kb "$BIN"/kb.exe 2> /dev/null | head -1)
 check "kb installed" '[ -x "$KB" ]'
 
 (cd "$KIT/skills/kb/package" && "$BIN/pytest" -q tests > "$T/pytest.log" 2>&1)
-check "the package's own tests pass" '[ $? -eq 0 ]' || tail -5 "$T/pytest.log"
+passed=$?
+check "the package's own tests pass" '[ "$passed" -eq 0 ]'
+[ "$passed" -eq 0 ] || grep -E "^(E  |FAILED|ERROR)" "$T/pytest.log"
 
 # Python on Windows takes its home from USERPROFILE, not from this HOME: name the folders.
 NOTES="$HOME/.claude/knowledge"
@@ -100,6 +102,29 @@ printf 'KB_CURATE=off\n' > "$HOME/.claude/kb.env.test"
 mkdir -p "$HOME/.claude/kb" && mv "$HOME/.claude/kb.env.test" "$HOME/.claude/kb/kb.env"
 out=$(bash "$KIT/skills/kb/morning.sh" 2>&1)
 check "morning.sh: quiet when the curation is off" '[ -z "$out" ] && [ ! -f "$HOME/.claude/kb/curate.log" ]'
+
+rm "$HOME/.claude/kb/kb.env"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/calls" > "$T/fake-kb" && chmod +x "$T/fake-kb"
+curated() { : > "$T/calls"; KB_BIN="$T/fake-kb" bash "$KIT/skills/kb/morning.sh"; grep -c '^curate --day' "$T/calls"; }
+check "morning.sh: a week back the first time" '[ "$(curated)" = 7 ]'
+check "morning.sh: nothing twice" '[ "$(curated)" = 0 ]'
+
+# update.sh, on a clone of a kit whose package moves; pip is a stand-in that notes its calls.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+git init -q -b main "$T/kit" && mkdir -p "$T/kit/skills/kb/package"
+echo one > "$T/kit/skills/kb/package/a" && git -C "$T/kit" add . && git -C "$T/kit" commit -q -m one
+git clone -q "$T/kit" "$T/clone"
+mkdir -p "$HOME/.claude/kb/venv/bin" && : > "$HOME/.claude/kb/venv/pyvenv.cfg"
+printf '#!/bin/sh\n[ "$1" = -c ] && exit 1\nfor last; do :; done\ncat "$last/a" >> "%s"\n[ ! -f "%s" ]\n' "$T/pip" "$T/pip-fails" > "$HOME/.claude/kb/venv/bin/python"
+chmod +x "$HOME/.claude/kb/venv/bin/python"
+update() { KB_KIT="$T/clone" bash "$KIT/skills/kb/update.sh"; }
+check "update.sh: installs the kit's kb" '[[ "$(update)" == "kb: updated"* ]] && [ "$(cat "$T/pip")" = one ]'
+check "update.sh: quiet when nothing moved" '[ -z "$(update)" ]'
+echo two > "$T/kit/skills/kb/package/a" && git -C "$T/kit" commit -q -am two
+check "update.sh: KB_UPDATE=off stops it" '[ -z "$(KB_UPDATE=off update)" ]'
+: > "$T/pip-fails"
+check "update.sh: a failed install is tried again" '[[ "$(update)" == *failed* ]] && rm "$T/pip-fails" && [[ "$(update)" == "kb: updated"* ]]'
+check "update.sh: the clone's own files are left alone" '[ "$(cat "$T/clone/skills/kb/package/a")" = one ]'
 
 echo
 echo "$fails problem(s)"

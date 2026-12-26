@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -32,12 +33,14 @@ from kb.notes import TRUSTS, TYPES, Note, load_note, load_notes, parse_note, slu
 DEFAULT_MODEL = "sonnet"
 DEFAULT_MAX_NEW = 15
 CALL_CHARS = 90_000
+MATERIAL_CHARS = 30_000
 REPORT_DIR = ".curator"
 RESERVED = frozenset({"readme", "memory", "claude", "agents", "index", "note"})
 SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:#/-]{0,80}$")
 
 DAY_MATERIAL = """the transcripts of one day of coding sessions between the user and their \
-assistant (Claude Code), reduced to prompts and replies"""
+coding agents (Claude Code, or the one a file's `agent:` line names), reduced to prompts and \
+replies"""
 OTHER_MATERIAL = """what another agent of the user wrote about its own work ("NAME"): what \
 went wrong, why, and what it learned. It is that agent's reading, not the user's word: \
 trust "agent", always"""
@@ -219,13 +222,38 @@ class ApiRunner:
 
 
 def runner_from_env(model: str = DEFAULT_MODEL) -> Runner:
-    """KB_CURATE_ENGINE picks who answers: "subscription" (the default, ``claude -p``) or
-    "api" (KB_ANTHROPIC_API_KEY, else ANTHROPIC_API_KEY)."""
-    engine = os.environ.get("KB_CURATE_ENGINE") or "subscription"
+    """KB_CURATE_ENGINE picks who answers: "subscription" (``claude -p``), another agent of
+    ``runners.AGENTS``, "api" (Anthropic's: KB_ANTHROPIC_API_KEY, else ANTHROPIC_API_KEY) or
+    "openai" (any service with OpenAI's API: KB_OPENAI_URL, KB_OPENAI_API_KEY). Unset, the
+    first agent installed here, Claude Code before the others."""
+    from kb.runners import AGENTS, AgentRunner, OpenAIRunner
+
+    engine = os.environ.get("KB_CURATE_ENGINE") or ""
+    if not engine:
+        found = (n for n, agent in AGENTS.items() if agent.found and shutil.which(agent.binary))
+        engine = "subscription" if shutil.which("claude") else next(found, "")
+    if not engine:
+        raise ValueError(
+            "no coding agent found here to do the curation: set KB_CURATE_ENGINE to openai or api"
+        )
+    # Claude Code's short names say nothing to the others: each then takes its own default.
+    other = None if model in ApiRunner.MODELS else model
     if engine == "subscription":
         return ClaudeRunner(model)
+    if engine in AGENTS:
+        return AgentRunner(engine, other)
+    if engine == "openai":
+        if other is None:
+            raise ValueError("KB_CURATE_ENGINE=openai needs KB_CURATE_MODEL, one of its models")
+        key = os.environ.get("KB_OPENAI_API_KEY") or ""
+        url = os.environ.get("KB_OPENAI_URL") or OpenAIRunner.URL
+        if url == OpenAIRunner.URL:
+            # The usual variable is OpenAI's key: never sent to another service.
+            key = key or os.environ.get("OPENAI_API_KEY") or ""
+        return OpenAIRunner(other, key, url)
     if engine != "api":
-        raise ValueError(f'KB_CURATE_ENGINE is "{engine}": "subscription" or "api"')
+        known = ", ".join(["subscription", *AGENTS, "api", "openai"])
+        raise ValueError(f'KB_CURATE_ENGINE is "{engine}": one of {known}')
     key = os.environ.get("KB_ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ValueError("KB_CURATE_ENGINE=api needs KB_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY")
@@ -245,7 +273,7 @@ class Report:
     def markdown(self) -> str:
         lines = [f"# Curation of {self.day.isoformat()}", ""]
         lines.append(
-            f"{self.batches} call(s) to Claude, {self.proposals} proposal(s):"
+            f"{self.batches} call(s) to the model, {self.proposals} proposal(s):"
             f" {len(self.created)} created, {len(self.merged)} merged, {len(self.dropped)} dropped."
         )
         for title, items in (
@@ -476,16 +504,21 @@ def _select(
 
 def _batches(blocks: list[tuple[str, str]], catalog: str) -> list[str]:
     header = f"# Catalog of existing notes\n\n{catalog}\n\n# Material of the day\n\n"
+    # The catalog grows with the base: the material keeps its share of a call all the same.
+    room = max(CALL_CHARS - len(header), MATERIAL_CHARS)
     batches: list[str] = []
     current = header
     for name, text in blocks:
         block = f"## {name}\n\n{text}\n\n"
-        while len(block) > CALL_CHARS - len(header):
-            cut = block.rfind("\n**", 0, CALL_CHARS - len(header)) or CALL_CHARS - len(header)
+        while len(block) > room:
+            # Cut before a turn of the second half, else anywhere: a cut near the start would
+            # leave the next round the same text, for ever.
+            cut = block.rfind("\n**", room // 2, room)
+            cut = cut if cut > 0 else room
             batches.append(current + block[:cut] if current != header else header + block[:cut])
             current = header
             block = f"## {name} (continued)\n\n{block[cut:]}"
-        if len(current) + len(block) > CALL_CHARS and current != header:
+        if len(current) + len(block) > len(header) + room and current != header:
             batches.append(current)
             current = header
         current += block

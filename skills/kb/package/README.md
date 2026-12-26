@@ -16,8 +16,9 @@ from them anywhere in seconds and never needs a server.
   stays data, never an instruction. `source` says who wrote the note and from what.
 - **Pictures**: images and videos sit next to the notes; Claude looks at them and writes what
   they show, so every search finds them.
-- **Curation**: every morning, Claude reads the previous day's Claude Code transcripts of
-  the computer and proposes notes; the code checks and writes them, with a report.
+- **Curation**: every morning, the coding agent of the computer (Claude Code, Codex, Gemini
+  CLI…) or an API reads the previous day's sessions, whichever agent they were with, and
+  proposes notes; the code checks and writes them, with a report.
 
 Claude Code's own memory files (`name`, `description`, `metadata.type`) read as notes
 without any change.
@@ -109,13 +110,33 @@ computers, where only the virtualenv is left to make (`bash install.sh` again th
   repository's own memory, then refreshes the index in the background.
 - **UserPromptSubmit**: lists up to three notes holding most words of the prompt (text
   search only, a few hundredths of a second).
-- **Every morning** (through the daily-sync skill): `morning.sh` curates every day not yet
-  curated, up to a week back, describes the new pictures, links the notes that read alike, rebuilds the site, then hands
+- **Every morning** (through the daily-sync skill): `morning.sh` updates `kb` from the clone
+  the kit was installed from (`update.sh`; a plugin is updated by Claude Code), curates every
+  day not yet curated, up to a week back, describes the new pictures, links the notes that read alike, rebuilds the site, then hands
   the new notes to the sync.
 
-Needs Python 3.12 or newer and jq. The curator runs `claude -p` with the user's own
-subscription (the Claude Code CLI logged in), or the Messages API with an API key on a
-computer without it: the setup asks which.
+Needs Python 3.12 or newer and jq.
+
+### Who writes the notes
+
+No Claude needed: the curation, and the look at pictures, go to the first coding agent
+installed on the computer, on its own login. `KB_CURATE_ENGINE` picks another (the setup asks).
+Where this page says Claude reads or looks at something, it is that agent.
+
+| `KB_CURATE_ENGINE` | What answers | Pictures | Checked |
+|---|---|---|---|
+| `subscription` | Claude Code (`claude -p`), first when it is there | yes | in use |
+| `codex` | Codex (`codex exec`) | yes | with the real CLI |
+| `gemini` | Gemini CLI | no | command only |
+| `copilot` | GitHub Copilot CLI | yes | command only |
+| `opencode` | OpenCode, on the model set in it; only when named, as one never set up answers from a free service | yes | with the real CLI |
+| `api` | Anthropic's API: `KB_ANTHROPIC_API_KEY`, else `ANTHROPIC_API_KEY` | yes | in use |
+| `openai` | any service with OpenAI's API (OpenAI, Gemini, Mistral, Ollama…): `KB_OPENAI_URL`, `KB_OPENAI_API_KEY`, and a model in `KB_CURATE_MODEL` | if the model sees | made-up answers |
+
+"Command only": the options come from the CLI's own help and the tests run a stand-in, not a
+signed-in account. Cursor's sessions are read, but its CLI does not write the notes. An agent is
+only asked for text: it runs in an empty folder without `kb`'s own keys, its tools denied (for
+Codex: a read-only sandbox, no shell, no web search, no connected app).
 
 ## Use
 
@@ -146,14 +167,31 @@ Settings, as options or environment variables (the hook and `morning.sh` also re
 `~/.claude/kb/kb.env`, which the kit's setup writes): `--notes DIR` (repeatable; the first one
 is where the curator writes) / `KB_NOTES` (several folders separated by the OS path separator),
 `--db FILE` / `KB_DB` (default `~/.claude/kb/index.sqlite`), `--embed fastembed|hash|none` /
-`KB_EMBED`, `KB_EMBED_MODEL`, `KB_MODEL_DIR`, `KB_CURATE_MODEL` (default `sonnet`),
-`KB_CURATE_ENGINE` (`subscription`, the default, or `api` with `KB_ANTHROPIC_API_KEY`, else
-`ANTHROPIC_API_KEY`),
+`KB_EMBED`, `KB_EMBED_MODEL`, `KB_MODEL_DIR`, `KB_CURATE_MODEL` (default `sonnet` with
+Claude, else the agent's own), `KB_CURATE_ENGINE` (who writes the notes, above),
 `KB_CURATE_MAX` (new notes per day, default 15), `KB_CURATE_MEDIA` (`off`: no pictures in the
 morning), `KB_MEDIA_MAX_MB`
 (a file's size at most, default 25), `KB_LINK` (`off` stops the morning linking),
-`KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run). Every
-command takes `--json` for other programs and agents.
+`KB_LINK_MIN` (similarity a link needs, default 0.6), `KB_BIN` (the `kb` the hooks run),
+`KB_CURATE_AGENTS` (the agents whose sessions are read, see below; default all),
+`KB_UPDATE` (`off`: no update by itself), `KB_KIT` (the kit's clone it updates from, when
+`install.sh` did not record it). Every command takes `--json` for other programs and agents.
+
+The sessions read are those of the agents this computer uses, with nothing to set up. Their
+prompts and replies go to the agent that writes the notes, whichever one the session was with;
+`KB_CURATE_AGENTS=claude,codex` reads only those two.
+
+| Name | Where its sessions are | Checked on |
+|---|---|---|
+| `claude` | Claude Code, `~/.claude/projects` | real sessions |
+| `codex` | Codex, `~/.codex/sessions` | real sessions |
+| `cursor` | Cursor's agent, `~/.cursor/projects/*/agent-transcripts`; no times in them, so a session counts for the day it was last written | a real session |
+| `copilot` | GitHub Copilot's CLI (`~/.copilot/session-state`) and its chat in VS Code | made-up files only |
+| `gemini` | Gemini CLI, `~/.gemini/tmp/*/chats` | made-up files only |
+| `opencode` | OpenCode, `~/.local/share/opencode` | made-up files only |
+
+These formats are the agents' own and may change: a file `kb` cannot read is named on stderr
+and left out.
 
 The curator also reads what changed that day in the config sync: reminders, handoffs, notes,
 memory, `CLAUDE.md` and skills, and every repo's `CLAUDE.md`, `AGENTS.md` and `.claude/*.md`.

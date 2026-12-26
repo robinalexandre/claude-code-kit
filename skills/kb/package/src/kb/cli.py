@@ -114,17 +114,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser(
-        "add", help="keep an image or a video: Claude looks at it and writes the note to find it by"
+        "add", help="keep an image or a video, with a note a model writes to find it by"
     )
     p.add_argument("files", nargs="+", type=Path, metavar="FILE")
     p.add_argument("--text", default="", help="what you say of it: first in the note")
-    p.add_argument("--title", help="the note's title; with --text too, Claude is not asked")
+    p.add_argument("--title", help="the note's title; with --text too, no model is asked")
     p.add_argument("--name", help="the note's name (default: from its title)")
     p.add_argument("--to", metavar="NOTE", help="add it to this note instead of a new one")
     p.add_argument("--topic", action="append", dest="topics")
     p.add_argument("--type", choices=TYPES)
     p.add_argument("--trust", choices=TRUSTS)
-    p.add_argument("--model", help="Claude model (default: $KB_CURATE_MODEL or sonnet)")
+    p.add_argument("--model", help="model (default: $KB_CURATE_MODEL, else the engine's own)")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("check", help="report malformed notes and dangling links")
@@ -155,13 +155,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stats", help="what the index holds")
     p.set_defaults(func=cmd_stats)
 
-    p = sub.add_parser("extract", help="reduce a day of Claude Code transcripts to Markdown")
+    p = sub.add_parser("extract", help="reduce a day of coding sessions to Markdown")
     p.add_argument("--day", type=date.fromisoformat, help="YYYY-MM-DD (default: yesterday)")
     p.add_argument("--projects", type=Path, help="Claude Code projects folder")
     p.add_argument("--out", type=Path, help="output folder (default: ~/.claude/kb/transcripts)")
     p.set_defaults(func=cmd_extract)
 
-    p = sub.add_parser("curate", help="have Claude turn a day of transcripts into notes")
+    p = sub.add_parser("curate", help="turn a day of coding sessions into notes")
     p.add_argument("--day", type=date.fromisoformat, help="YYYY-MM-DD (default: yesterday)")
     p.add_argument(
         "--transcripts", type=Path, help="extract output (default: ~/.claude/kb/transcripts)"
@@ -169,8 +169,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--projects", type=Path, help="Claude Code projects folder")
     p.add_argument(
         "--model",
-        help="Claude model (default: $KB_CURATE_MODEL or sonnet); $KB_CURATE_ENGINE picks "
-        "the subscription (claude -p, the default) or the API",
+        help="model (default: $KB_CURATE_MODEL, else the engine's own); $KB_CURATE_ENGINE picks "
+        "the agent or the API that answers (default: the first agent installed)",
     )
     p.add_argument(
         "--max-new", type=int, help="new notes per day at most (default: $KB_CURATE_MAX or 15)"

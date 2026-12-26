@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run by the daily-sync skill after the morning sync: curates every day not yet curated,
-# up to a week back, links the notes that read alike, rebuilds the site, then hands the new
+# Run by the daily-sync skill after the morning sync: updates kb, curates every day not yet
+# curated, up to a week back, links the notes that read alike, rebuilds the site, then hands the new
 # notes to the sync.
 set -u
 if [ -f "$HOME/.claude/kb/kb.env" ]; then
@@ -8,6 +8,12 @@ if [ -f "$HOME/.claude/kb/kb.env" ]; then
   . "$HOME/.claude/kb/kb.env"
   set +a
 fi
+STATE="$HOME/.claude/kb"
+LOG="$STATE/curate.log"
+mkdir -p "$STATE"
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+updated=$([ -f "$HERE/update.sh" ] && bash "$HERE/update.sh" 2>/dev/null </dev/null)
+[ -n "$updated" ] && printf '%s %s\n' "$(date '+%F %T')" "$updated" >>"$LOG"
 [ "${KB_CURATE:-on}" = off ] && exit 0
 kb_bin() {
   local candidate
@@ -18,9 +24,6 @@ kb_bin() {
 }
 KB=$(kb_bin)
 [ -n "$KB" ] || exit 0
-STATE="$HOME/.claude/kb"
-LOG="$STATE/curate.log"
-mkdir -p "$STATE"
 
 yesterday() {
   date -d "yesterday" +%F 2>/dev/null || date -v-1d +%F
@@ -35,7 +38,8 @@ days=()
 day=$end
 for _ in 1 2 3 4 5 6 7; do
   [ -n "$last" ] && [ ! "$day" \> "$last" ] && break
-  days=("$day" "${days[@]}")
+  # macOS's bash 3.2 calls an empty array unbound under set -u.
+  days=("$day" ${days[@]+"${days[@]}"})
   day=$(day_before "$day")
 done
 for day in ${days[@]+"${days[@]}"}; do
