@@ -96,10 +96,10 @@ if ask kb.curate "Curate your coding sessions, whichever agent they are with, in
     openai) hidden="API key of that service (none for a local one)" ;;
   esac
   if [ "$engine" = openai ]; then
-    url_before=$openai_url
-    openai_url=$(reply kb.openaiUrl "Its address:" "${openai_url:-https://api.openai.com/v1}")
+    url_before=${openai_url:-https://api.openai.com/v1}
+    openai_url=$(reply kb.openaiUrl "Its address:" "$url_before")
     # A key belongs to one service: a new address starts without one.
-    [ -n "$url_before" ] && [ "$openai_url" != "$url_before" ] && openai_key=""
+    [ "$openai_url" = "$url_before" ] || openai_key=""
   fi
   # Read here, hidden and never recorded with the other answers.
   if [ -n "$hidden" ] && kit_tty && [ -z "${KIT_INSTALL_ANSWERS:-}" ]; then

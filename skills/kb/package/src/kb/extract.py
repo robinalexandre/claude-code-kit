@@ -51,6 +51,7 @@ SECRET = re.compile(
     r"[^\s\"']{6,}"
     r"|(?P<p3>--(?i:password|passwd|secret|token|api[_-]?key)[= ]\s*[\"']?)[^\s\"']{6,}"
 )
+SPEAKER = re.compile(r"^(\W*?)\*\*(?=\W*(?:User|Assistant)\b)", re.MULTILINE | re.IGNORECASE)
 INJECTED = re.compile(
     r"<(system-reminder|local-command-caveat|local-command-stdout|command-name|command-message"
     r"|command-args|task-notification|pasted_content[^>]*)>[\s\S]*?</\1>"
@@ -361,6 +362,12 @@ def clean(text: str) -> str:
     return text
 
 
+def _quoted(text: str) -> str:
+    """A page quoted in a message may hold a line that looks like the user's own turn: what the
+    user says is trusted, so such a line must not pass for one."""
+    return SPEAKER.sub(r"\1\\*\\*", text)
+
+
 def render_session(session: Session) -> str:
     lines = [
         "---",
@@ -390,7 +397,7 @@ def render_session(session: Session) -> str:
         who = "User" if turn["role"] == "user" else "Assistant"
         pasted = turn.get("pictures", 0)
         note = f"[{pasted} picture{'s' if pasted > 1 else ''} pasted] " if pasted else ""
-        lines.append(f"**{who} ({turn['at'].strftime('%H:%M')}):** {note}{turn['text']}")
+        lines.append(f"**{who} ({turn['at'].strftime('%H:%M')}):** {note}{_quoted(turn['text'])}")
         if turn["role"] == "assistant" and turn["tools"]:
             lines.append(f"_[tools: {_fold(turn['tools'])}]_")
         lines.append("")

@@ -28,8 +28,8 @@ TIMEOUT = 900
 ASK = "Follow the instructions on stdin. Use no tool. Reply with what they ask for, nothing else."
 SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 LOCAL = ("localhost", "127.0.0.1", "::1")
-# What Codex offers its model by default: a shell, the account's connected apps, pictures…
-CODEX_TOOLS = ("shell_tool", "apps", "plugins", "image_generation", "view_image", "multi_agent")
+# What Codex offers its model besides a shell: the account's connected apps, pictures…
+CODEX_TOOLS = ("apps", "plugins", "image_generation", "view_image", "multi_agent")
 CODEX_TOOLS += ("goals", "sleep_tool", "hooks")
 # An agent of its own: the user's settings may allow tools to theirs, and the last rule wins.
 OPENCODE = {
@@ -60,7 +60,9 @@ class Call:
 def _codex(call: Call) -> list[str]:
     command = ["exec", "--ephemeral", "--ignore-user-config", "--ignore-rules"]
     command += ["--skip-git-repo-check", "--sandbox", "read-only", "-c", 'web_search="disabled"']
-    # Not --disable: a release that does not know one of these names would refuse to start.
+    # --disable refuses to start on a name it does not know: right for the shell, too strict for
+    # what only some releases have.
+    command += ["--disable", "shell_tool"]
     command += [part for tool in CODEX_TOOLS for part in ("-c", f"features.{tool}=false")]
     command += [part for picture in call.pictures for part in ("--image", str(picture))]
     command += ["--model", call.model] if call.model else []

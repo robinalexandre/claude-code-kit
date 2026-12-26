@@ -45,7 +45,7 @@ def stand_in(tmp_path: Path, monkeypatch, name: str, says: str) -> Path:
             'while [ "$1" != -o ]; do shift; done; echo "[1]" > "$2"',
             [
                 *("read-only", "--ephemeral", "--ignore-user-config", 'web_search="disabled"'),
-                *("features.shell_tool=false", "features.apps=false"),
+                *("shell_tool","features.apps=false"),
             ],
         ),
         ("gemini", "echo 'note'; echo '{\"response\": \"[1]\"}'", ["--policy", "--output-format"]),
