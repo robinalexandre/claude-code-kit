@@ -74,6 +74,10 @@ def other_sessions(
             for session in reader(day):
                 if session.user_messages:
                     session.agent = name
+                    # Titles are often the first prompt, and may hold what it held.
+                    session.title = _line(session.title)
+                    session.branch = _line(session.branch)
+                    session.files_edited = [_line(f) or "" for f in session.files_edited]
                     sessions.append(session)
         except Exception as exc:  # another agent's format: never in the way of the rest
             print(f"kb: {name} sessions not read: {type(exc).__name__}", file=sys.stderr)
@@ -81,6 +85,11 @@ def other_sessions(
 
 
 # --- What the readers share ------------------------------------------------------------
+
+
+def _line(value: Any) -> str | None:
+    """One line of free text, without what looks like a secret."""
+    return " ".join(clean(value).split()) or None if isinstance(value, str) else None
 
 
 def _each(paths: Iterator[Path], read: Callable[[Path], Session | None]) -> Iterator[Session]:

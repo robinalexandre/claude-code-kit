@@ -325,13 +325,14 @@ def test_parse_proposals_tolerates_prose_and_fences():
 def test_report_markdown():
     report = Report(DAY, batches=2, proposals=3, created=["a: A"], dropped=["b: no body"])
     text = report.markdown()
-    assert "2 call(s) to Claude, 3 proposal(s): 1 created, 0 merged, 1 dropped." in text
+    assert "2 call(s) to the model, 3 proposal(s): 1 created, 0 merged, 1 dropped." in text
     assert "## Created" in text and "## Dropped" in text and "## Merged" not in text
 
 
 def test_the_engine_setting_picks_the_subscription_or_the_api(monkeypatch):
     for name in ("KB_CURATE_ENGINE", "KB_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KB_CURATE_ENGINE", "subscription")
     assert isinstance(runner_from_env("opus"), ClaudeRunner)
     monkeypatch.setenv("KB_CURATE_ENGINE", "api")
     with pytest.raises(ValueError, match="needs KB_ANTHROPIC_API_KEY"):
@@ -343,7 +344,7 @@ def test_the_engine_setting_picks_the_subscription_or_the_api(monkeypatch):
     assert runner.model == "claude-opus-5-6"
     assert ApiRunner("k", "claude-some-model").model == "claude-some-model"
     monkeypatch.setenv("KB_CURATE_ENGINE", "cloud")
-    with pytest.raises(ValueError, match='"subscription" or "api"'):
+    with pytest.raises(ValueError, match="one of subscription, codex"):
         runner_from_env()
 
 

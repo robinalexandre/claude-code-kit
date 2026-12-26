@@ -67,37 +67,48 @@ curate=off
 model=$(setting KB_CURATE_MODEL)
 engine=$(setting KB_CURATE_ENGINE)
 key=$(setting KB_ANTHROPIC_API_KEY)
+openai_key=$(setting KB_OPENAI_API_KEY)
+openai_url=$(setting KB_OPENAI_URL)
 media=$(setting KB_CURATE_MEDIA)
 if ask kb.curate "Curate your coding sessions, whichever agent they are with, into notes every morning (daily-sync)?" y; then
   curate=on
-  # The subscription when Claude Code is signed in here; the API for a computer without it.
+  # The first agent signed in here, on its own plan; an API for a computer without one.
+  before=$engine
   if [ -z "$engine" ]; then
-    engine=subscription
-    command -v claude > /dev/null 2>&1 || engine=api
+    engine=openai
+    for found in claude codex gemini copilot opencode; do
+      command -v "$found" > /dev/null 2>&1 && { engine=$found; break; }
+    done
+    [ "$engine" = claude ] && engine=subscription
   fi
-  default_answer=y
-  [ "$engine" = api ] && default_answer=n
-  if ask kb.curateSubscription "Run it on your Claude subscription (claude -p, your login)? No: the API, billed per call" "$default_answer"; then
-    engine=subscription
-    key=""
-  else
-    engine=api
-    # Read here, hidden and never recorded with the other answers.
-    if kit_tty && [ -z "${KIT_INSTALL_ANSWERS:-}" ]; then
-      read -rs -p "Anthropic API key (kept in $ENVFILE, this computer only; empty: keep it, or \$ANTHROPIC_API_KEY): " key < /dev/tty || key=""
-      echo >&2
-    fi
-    key=${key:-$(setting KB_ANTHROPIC_API_KEY)}
+  engine=$(reply kb.curateEngine "Who writes the notes: subscription (Claude Code), codex, gemini, copilot, opencode (each on your own login), api (Anthropic's), or openai (any service with OpenAI's API, Ollama included):" "$engine")
+  [ -n "$before" ] && [ "$engine" != "$before" ] && model=""
+  hidden=""
+  case "$engine" in
+    api) hidden="Anthropic API key" ;;
+    openai) hidden="API key of that service (none for a local one)" ;;
+  esac
+  if [ "$engine" = openai ]; then
+    openai_url=$(reply kb.openaiUrl "Its address:" "${openai_url:-https://api.openai.com/v1}")
   fi
-  model=$(reply kb.curateModel "Claude model for the curation (sonnet, haiku, opus):" "${model:-sonnet}")
+  # Read here, hidden and never recorded with the other answers.
+  if [ -n "$hidden" ] && kit_tty && [ -z "${KIT_INSTALL_ANSWERS:-}" ]; then
+    read -rs -p "$hidden (kept in $ENVFILE, this computer only; empty: keep the one there): " typed < /dev/tty || typed=""
+    echo >&2
+    if [ "$engine" = api ]; then key=${typed:-$key}; else openai_key=${typed:-$openai_key}; fi
+  fi
+  case "$engine" in
+    subscription | api) model=$(reply kb.curateModel "Claude model for the curation (sonnet, haiku, opus):" "${model:-sonnet}") ;;
+    *) model=$(reply kb.curateModel "Model for the curation (empty: the agent's own; openai needs one):" "$model") ;;
+  esac
   media_default=y
   [ "$media" = off ] && media_default=n
   media=on
-  ask kb.curateMedia "Keep the useful pictures you paste in your sessions too, described by Claude?" "$media_default" || media=off
+  ask kb.curateMedia "Keep the useful pictures you paste in your sessions too, described by that model?" "$media_default" || media=off
 fi
-# A setting with no question, written in kb.env by hand: kept as it was.
+# Settings with no question, written in kb.env by hand: kept as they were.
 media_kept=""
-for kept in KB_MEDIA_MAX_MB; do
+for kept in KB_MEDIA_MAX_MB KB_CURATE_AGENTS KB_UPDATE KB_KIT; do
   value=$(setting "$kept")
   if [ -n "$value" ]; then media_kept="$media_kept$kept=$value"$'\n'; fi
 done
@@ -141,6 +152,8 @@ fi
   [ -n "$model" ] && printf 'KB_CURATE_MODEL=%s\n' "$model"
   [ -n "$engine" ] && printf 'KB_CURATE_ENGINE=%s\n' "$engine"
   [ -n "$key" ] && printf 'KB_ANTHROPIC_API_KEY=%s\n' "$key"
+  [ -n "$openai_url" ] && printf 'KB_OPENAI_URL=%s\n' "$openai_url"
+  [ -n "$openai_key" ] && printf 'KB_OPENAI_API_KEY=%s\n' "$openai_key"
   [ -n "$media" ] && printf 'KB_CURATE_MEDIA=%s\n' "$media"
   printf '%s' "$media_kept"
   if [ -n "$remote_url" ]; then
@@ -154,5 +167,5 @@ fi
 chmod 600 "$ENVFILE" 2> /dev/null || true
 echo "  Indexing ${notes}…"
 KB_NOTES=$notes KB_EMBED=$embed "$(venv_bin kb)" index || echo "  The first index failed; the next session start tries again."
-echo "  Saved in $ENVFILE. Ask Claude \"what do you know about…\" or \"note this for good\"."
+echo "  Saved in $ENVFILE. Ask your agent \"what do you know about…\" or \"note this for good\"."
 kit_setup_mark kb done

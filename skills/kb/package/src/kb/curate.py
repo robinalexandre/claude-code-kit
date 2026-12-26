@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -220,13 +221,38 @@ class ApiRunner:
 
 
 def runner_from_env(model: str = DEFAULT_MODEL) -> Runner:
-    """KB_CURATE_ENGINE picks who answers: "subscription" (the default, ``claude -p``) or
-    "api" (KB_ANTHROPIC_API_KEY, else ANTHROPIC_API_KEY)."""
-    engine = os.environ.get("KB_CURATE_ENGINE") or "subscription"
+    """KB_CURATE_ENGINE picks who answers: "subscription" (``claude -p``), another agent of
+    ``runners.AGENTS``, "api" (Anthropic's: KB_ANTHROPIC_API_KEY, else ANTHROPIC_API_KEY) or
+    "openai" (any service with OpenAI's API: KB_OPENAI_URL, KB_OPENAI_API_KEY). Unset, the
+    first agent installed here, Claude Code before the others."""
+    from kb.runners import AGENTS, AgentRunner, OpenAIRunner
+
+    engine = os.environ.get("KB_CURATE_ENGINE") or ""
+    if not engine:
+        found = (name for name, agent in AGENTS.items() if shutil.which(agent.binary))
+        engine = "subscription" if shutil.which("claude") else next(found, "")
+    if not engine:
+        raise ValueError(
+            "no coding agent found here to do the curation: set KB_CURATE_ENGINE to openai or api"
+        )
+    # A Claude model says nothing to the others: each then takes its own default.
+    other = None if model in ApiRunner.MODELS or model.startswith("claude-") else model
     if engine == "subscription":
         return ClaudeRunner(model)
+    if engine in AGENTS:
+        return AgentRunner(engine, other)
+    if engine == "openai":
+        if other is None:
+            raise ValueError("KB_CURATE_ENGINE=openai needs KB_CURATE_MODEL, one of its models")
+        key = os.environ.get("KB_OPENAI_API_KEY") or ""
+        url = os.environ.get("KB_OPENAI_URL") or OpenAIRunner.URL
+        if url == OpenAIRunner.URL:
+            # The usual variable is OpenAI's key: never sent to another service.
+            key = key or os.environ.get("OPENAI_API_KEY") or ""
+        return OpenAIRunner(other, key, url)
     if engine != "api":
-        raise ValueError(f'KB_CURATE_ENGINE is "{engine}": "subscription" or "api"')
+        known = ", ".join(["subscription", *AGENTS, "api", "openai"])
+        raise ValueError(f'KB_CURATE_ENGINE is "{engine}": one of {known}')
     key = os.environ.get("KB_ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ValueError("KB_CURATE_ENGINE=api needs KB_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY")
@@ -246,7 +272,7 @@ class Report:
     def markdown(self) -> str:
         lines = [f"# Curation of {self.day.isoformat()}", ""]
         lines.append(
-            f"{self.batches} call(s) to Claude, {self.proposals} proposal(s):"
+            f"{self.batches} call(s) to the model, {self.proposals} proposal(s):"
             f" {len(self.created)} created, {len(self.merged)} merged, {len(self.dropped)} dropped."
         )
         for title, items in (

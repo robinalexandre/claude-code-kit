@@ -141,7 +141,8 @@ described the next morning.
 runs `kb curate` on the previous day: the sessions of the coding agents used on this computer
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode; `KB_CURATE_AGENTS` narrows
 them) are reduced to one Markdown file per session (`kb extract`, tool output dropped,
-secrets redacted), then Claude reads them and proposes notes to create or merge, written to
+secrets redacted), then the first agent installed here (Claude Code, Codex, Gemini CLI, Copilot
+or OpenCode; `KB_CURATE_ENGINE` picks one, or an API) reads them and proposes notes to create or merge, written to
 the notes folder with a report in `<notes folder>/.curator/<day>.md`. Review
 that report when the user asks what was learned, and fix or delete a note they disagree with.
 The pictures come next: each file of `media/` with no note gets one, and of the images the user

@@ -15,6 +15,8 @@ kit=${KB_KIT:-}
 if [ -z "$kit" ] && [ -f "$HOME/.claude/kit-install.json" ]; then
   kit=$(sed -n 's/^ *"kit": *"\(.*\)",\{0,1\}$/\1/p' "$HOME/.claude/kit-install.json" | head -1 | tr -d '\r')
 fi
+# kit-update-check.sh off: no more checks on this computer, this one included.
+grep -q '^ *"check": *false' "$HOME/.claude/kit-install.json" 2> /dev/null && exit 0
 [ -n "$kit" ] || kit="${CLAUDE_DEV_ROOT:-$HOME/dev}/claude-code-kit"
 git -C "$kit" rev-parse --git-dir > /dev/null 2>&1 || exit 0
 
@@ -34,7 +36,9 @@ command -v cygpath > /dev/null 2>&1 && source=$(cygpath -m "$source")
 if [ -x "$VENV/bin/python" ]; then python="$VENV/bin/python"; else python="$VENV/Scripts/python.exe"; fi
 extra=""
 "$python" -c 'import fastembed' 2> /dev/null && extra="[embed]"
-"$python" -m pip install -q "$source$extra" > /dev/null 2>&1 || {
+# The keys of kb.env are none of pip's business.
+env -u KB_ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY -u KB_OPENAI_API_KEY -u OPENAI_API_KEY -u KB_REMOTE_TOKEN \
+  "$python" -m pip install -q "$source$extra" > /dev/null 2>&1 || {
   echo "kb: update to ${latest:0:7} failed, the version here stays"
   exit 0
 }
