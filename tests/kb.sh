@@ -30,7 +30,9 @@ KB=$(ls "$BIN"/kb "$BIN"/kb.exe 2> /dev/null | head -1)
 check "kb installed" '[ -x "$KB" ]'
 
 (cd "$KIT/skills/kb/package" && "$BIN/pytest" -q tests > "$T/pytest.log" 2>&1)
-check "the package's own tests pass" '[ $? -eq 0 ]' || tail -5 "$T/pytest.log"
+passed=$?
+check "the package's own tests pass" '[ "$passed" -eq 0 ]'
+[ "$passed" -eq 0 ] || grep -E "^(E  |FAILED|ERROR)" "$T/pytest.log"
 
 # Python on Windows takes its home from USERPROFILE, not from this HOME: name the folders.
 NOTES="$HOME/.claude/knowledge"

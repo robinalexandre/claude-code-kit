@@ -43,13 +43,17 @@ def stand_in(tmp_path: Path, monkeypatch, name: str, says: str) -> Path:
         (
             "codex",
             'while [ "$1" != -o ]; do shift; done; echo "[1]" > "$2"',
-            ["read-only", "--ephemeral", "--ignore-user-config", "shell_tool"],
+            [
+                *("read-only", "--ephemeral", "--ignore-user-config", 'web_search="disabled"'),
+                *("features.shell_tool=false", "features.apps=false"),
+            ],
         ),
         ("gemini", "echo 'note'; echo '{\"response\": \"[1]\"}'", ["--policy", "--output-format"]),
         ("copilot", "echo '[1]'", ["--deny-tool=shell", "--deny-tool=write", "--deny-tool=url"]),
         (
             "opencode",
-            'echo "$OPENCODE_CONFIG_CONTENT" | /usr/bin/grep -q deny || exit 1\n'
+            'echo "$OPENCODE_CONFIG_CONTENT" | /usr/bin/grep -q "kb-curation.*deny" || exit 1\n'
+            '[ -z "$KB_REMOTE_TOKEN" ] || exit 1\n'
             'echo \'{"type": "text", "part": {"text": "[1]"}}\'',
             ["run", "--pure"],
         ),
@@ -57,6 +61,7 @@ def stand_in(tmp_path: Path, monkeypatch, name: str, says: str) -> Path:
 )
 def test_an_agent_is_asked_for_text_in_an_empty_folder(tmp_path, monkeypatch, name, says, flags):
     seen = stand_in(tmp_path, monkeypatch, name, says)
+    monkeypatch.setenv("KB_REMOTE_TOKEN", "a-token")
     assert AgentRunner(name, "some-model")("You curate.", "The day.") == "[1]"
     arguments = (seen / "args").read_text().splitlines()
     assert set(flags) <= set(arguments) and "some-model" in arguments
@@ -90,13 +95,16 @@ def test_the_first_agent_found_does_the_curation(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: name if name in here else None)
     with pytest.raises(ValueError, match="no coding agent found"):
         runner_from_env()
+    here.add("opencode")
+    with pytest.raises(ValueError, match="no coding agent found"):
+        runner_from_env()
     here.add("gemini")
     runner = runner_from_env("sonnet")
     assert isinstance(runner, AgentRunner) and (runner.name, runner.model) == ("gemini", None)
     here.add("claude")
     assert isinstance(runner_from_env(), ClaudeRunner)
     monkeypatch.setenv("KB_CURATE_ENGINE", "codex")
-    assert runner_from_env("gpt-x").model == "gpt-x"
+    assert runner_from_env("claude-x-1").model == "claude-x-1"
     assert set(AGENTS) == {"codex", "gemini", "copilot", "opencode"}
 
 
@@ -125,7 +133,8 @@ def test_openai_is_sent_one_call(monkeypatch):
         return io.BytesIO(json.dumps(answers.pop(0)).encode())
 
     answers = [{"choices": [{"message": {"content": "[1]"}}]}, {"choices": []}]
-    monkeypatch.setattr(runners.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(runners.OPENER, "open", urlopen)
+    assert runners.NoRedirect().redirect_request(None, None, 302, "", {}, "https://b") is None
     runner = OpenAIRunner("m1", "sk-test")
     assert runner("You curate.", "The day.", SHOWN) == "[1]"
     request, body = sent[0]

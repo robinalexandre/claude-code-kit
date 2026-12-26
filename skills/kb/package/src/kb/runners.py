@@ -21,12 +21,31 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from kb.agents import CURATION
 from kb.curate import Shown, content_blocks
 
 TIMEOUT = 900
 ASK = "Follow the instructions on stdin. Use no tool. Reply with what they ask for, nothing else."
 SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 LOCAL = ("localhost", "127.0.0.1", "::1")
+# What Codex offers its model by default: a shell, the account's connected apps, pictures…
+CODEX_TOOLS = ("shell_tool", "apps", "plugins", "image_generation", "view_image", "multi_agent")
+CODEX_TOOLS += ("goals", "sleep_tool", "hooks")
+# An agent of its own: the user's settings may allow tools to theirs, and the last rule wins.
+OPENCODE = {
+    "permission": {"*": "deny"},
+    "agent": {"kb-curation": {"mode": "primary", "permission": {"*": "deny"}}},
+}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A key goes to the address the user gave, never where that one sends it."""
+
+    def redirect_request(self, *_: Any) -> None:
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
 
 
 @dataclass
@@ -40,7 +59,9 @@ class Call:
 
 def _codex(call: Call) -> list[str]:
     command = ["exec", "--ephemeral", "--ignore-user-config", "--ignore-rules"]
-    command += ["--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool"]
+    command += ["--skip-git-repo-check", "--sandbox", "read-only", "-c", 'web_search="disabled"']
+    # Not --disable: a release that does not know one of these names would refuse to start.
+    command += [part for tool in CODEX_TOOLS for part in ("-c", f"features.{tool}=false")]
     command += [part for picture in call.pictures for part in ("--image", str(picture))]
     command += ["--model", call.model] if call.model else []
     return [*command, "--color", "never", "-o", str(call.folder / "answer.txt"), "-"]
@@ -71,7 +92,7 @@ def _copilot(call: Call) -> list[str]:
 
 
 def _opencode(call: Call) -> list[str]:
-    command = ["run", "--pure", "--format", "json"]
+    command = ["run", "--pure", "--agent", "kb-curation", "--format", "json"]
     command += [part for picture in call.pictures for part in ("--file", str(picture))]
     return command + (["--model", call.model] if call.model else [])
 
@@ -95,6 +116,8 @@ class Agent:
     answer: Callable[[str, Path], str] = lambda output, folder: output
     env: tuple[tuple[str, str], ...] = ()
     sees: bool = True
+    # Used without being named. Not OpenCode: never set up, it answers from a free service.
+    found: bool = True
 
 
 AGENTS = {
@@ -105,7 +128,8 @@ AGENTS = {
         "opencode",
         _opencode,
         _opencode_answer,
-        env=(("OPENCODE_CONFIG_CONTENT", json.dumps({"permission": {"*": "deny"}})),),
+        env=(("OPENCODE_CONFIG_CONTENT", json.dumps(OPENCODE)),),
+        found=False,
     ),
 }
 
@@ -123,7 +147,9 @@ class AgentRunner:
         binary = shutil.which(self.agent.binary)
         if binary is None:
             raise RuntimeError(f"{self.agent.binary} is not installed here")
-        with tempfile.TemporaryDirectory(prefix="kb-") as tmp:
+        # kb's own keys are none of the agent's business.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KB_")}
+        with tempfile.TemporaryDirectory(prefix=CURATION) as tmp:
             folder = Path(tmp)
             pictures, legend = _saved(shown, folder)
             prompt = f"{system}\n\n{legend}# MATERIAL\n\n{material}\n"
@@ -135,7 +161,7 @@ class AgentRunner:
                 errors="replace",
                 timeout=self.timeout,
                 cwd=folder,
-                env={**os.environ, **dict(self.agent.env)},
+                env={**env, **dict(self.agent.env)},
             )
             if proc.returncode != 0:
                 said = (proc.stderr.strip() or proc.stdout.strip())[-500:]
@@ -195,7 +221,7 @@ class OpenAIRunner:
             headers=headers,
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
+            with OPENER.open(request, timeout=self.timeout) as response:
                 data = json.load(response)
             return str(data["choices"][0]["message"]["content"] or "")
         except urllib.error.HTTPError as exc:

@@ -41,6 +41,8 @@ install() {
   "$(venv_bin python)" -m pip install -q --upgrade pip
   "$(venv_bin python)" -m pip install -q "$(kit_path "$SK/package")$1"
   printf '%s\n' "${2:-$(plugin_version)}" > "$STATE/version"
+  # This copy may be older than what update.sh installed: it looks again next time.
+  rm -f "$STATE/package-tree"
 }
 
 if [ "${1:-}" = upgrade ]; then
@@ -76,12 +78,17 @@ if ask kb.curate "Curate your coding sessions, whichever agent they are with, in
   before=$engine
   if [ -z "$engine" ]; then
     engine=openai
-    for found in claude codex gemini copilot opencode; do
+    for found in claude codex gemini copilot; do
       command -v "$found" > /dev/null 2>&1 && { engine=$found; break; }
     done
     [ "$engine" = claude ] && engine=subscription
   fi
   engine=$(reply kb.curateEngine "Who writes the notes: subscription (Claude Code), codex, gemini, copilot, opencode (each on your own login), api (Anthropic's), or openai (any service with OpenAI's API, Ollama included):" "$engine")
+  case "$engine" in
+    claude) engine=subscription ;;
+    subscription | codex | gemini | copilot | opencode | api | openai) ;;
+    *) echo "  \"$engine\" is not one of them: the first agent found here will do it."; engine="" ;;
+  esac
   [ -n "$before" ] && [ "$engine" != "$before" ] && model=""
   hidden=""
   case "$engine" in
@@ -89,7 +96,10 @@ if ask kb.curate "Curate your coding sessions, whichever agent they are with, in
     openai) hidden="API key of that service (none for a local one)" ;;
   esac
   if [ "$engine" = openai ]; then
+    url_before=$openai_url
     openai_url=$(reply kb.openaiUrl "Its address:" "${openai_url:-https://api.openai.com/v1}")
+    # A key belongs to one service: a new address starts without one.
+    [ -n "$url_before" ] && [ "$openai_url" != "$url_before" ] && openai_key=""
   fi
   # Read here, hidden and never recorded with the other answers.
   if [ -n "$hidden" ] && kit_tty && [ -z "${KIT_INSTALL_ANSWERS:-}" ]; then
@@ -101,6 +111,10 @@ if ask kb.curate "Curate your coding sessions, whichever agent they are with, in
     subscription | api) model=$(reply kb.curateModel "Claude model for the curation (sonnet, haiku, opus):" "${model:-sonnet}") ;;
     *) model=$(reply kb.curateModel "Model for the curation (empty: the agent's own; openai needs one):" "$model") ;;
   esac
+  if [ "$engine" = openai ] && [ -z "$model" ]; then
+    echo "  No model named: the curation stays off. Run this setup again once you have one."
+    curate=off
+  fi
   media_default=y
   [ "$media" = off ] && media_default=n
   media=on
@@ -108,7 +122,7 @@ if ask kb.curate "Curate your coding sessions, whichever agent they are with, in
 fi
 # Settings with no question, written in kb.env by hand: kept as they were.
 media_kept=""
-for kept in KB_MEDIA_MAX_MB KB_CURATE_AGENTS KB_UPDATE KB_KIT; do
+for kept in KB_MEDIA_MAX_MB KB_CURATE_AGENTS KB_CURATE_MAX KB_LINK KB_LINK_MIN KB_BIN KB_UPDATE KB_KIT; do
   value=$(setting "$kept")
   if [ -n "$value" ]; then media_kept="$media_kept$kept=$value"$'\n'; fi
 done

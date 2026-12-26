@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 
 from kb.curate import (
+    CALL_CHARS,
     ApiRunner,
     ClaudeRunner,
     Report,
+    _batches,
     curate_day,
     curate_material,
     parse_proposals,
@@ -327,6 +329,16 @@ def test_report_markdown():
     text = report.markdown()
     assert "2 call(s) to the model, 3 proposal(s): 1 created, 0 merged, 1 dropped." in text
     assert "## Created" in text and "## Dropped" in text and "## Merged" not in text
+
+
+@pytest.mark.parametrize("catalog", [100, 70_000, 200_000])
+def test_a_long_session_is_cut_whatever_the_size_of_the_base(catalog):
+    replies = [f"**Assistant**: {n} " + "word " * 9_000 for n in range(5)]
+    words = "\n".join(replies)
+    batches = _batches([("s.md", "\n" + words), ("t.md", "The end.")], "x" * catalog)
+    assert len(batches) <= 10 and "The end." in batches[-1]
+    assert sum(b.count("word ") for b in batches) >= 45_000 - len(batches)
+    assert all(len(b) - catalog < 2 * CALL_CHARS for b in batches)
 
 
 def test_the_engine_setting_picks_the_subscription_or_the_api(monkeypatch):

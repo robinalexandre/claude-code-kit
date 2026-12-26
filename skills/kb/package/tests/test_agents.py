@@ -228,7 +228,9 @@ def test_gemini_in_both_of_its_formats(home: Path):
     reply = {"id": "2", "timestamp": iso(9), "type": "gemini", "content": "A loop."}
     grown = {**reply, "toolCalls": [{"id": "c", "name": "replace", "args": {"file_path": "a.py"}}]}
     head = {"sessionId": "g-1", "projectHash": "h"}
-    write(project / "chats" / "session-a.jsonl", [head, user, reply, grown])
+    undone = {**user, "id": "3", "content": "Drop it all"}
+    more = [undone, {"$rewindTo": "3"}, {"$set": {"summary": "A slow page"}}]
+    write(project / "chats" / "session-a.jsonl", [head, user, reply, grown, *more])
     write(
         project / "chats" / "session-b.json",
         {"sessionId": "g-2", "projectHash": "h", "messages": [user, reply]},
@@ -236,7 +238,10 @@ def test_gemini_in_both_of_its_formats(home: Path):
     (project / ".project_root").write_text(str(home / "dev" / "shop"))
     sessions = {s.id: s for s in extract(home).sessions}
     assert set(sessions) == {"g-1", "g-2"} and sessions["g-1"].repo == "shop"
-    assert sessions["g-1"].assistant_messages == 1
+    assert sessions["g-1"].assistant_messages == sessions["g-1"].user_messages == 1
+    assert sessions["g-1"].title == "A slow page"
+    (project / ".project_root").write_text(str(home / "kb-curation-x1"))
+    assert extract(home).sessions == []
     assert sessions["g-1"].files_edited == ["a.py"]
 
 

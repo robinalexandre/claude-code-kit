@@ -33,6 +33,7 @@ from kb.notes import TRUSTS, TYPES, Note, load_note, load_notes, parse_note, slu
 DEFAULT_MODEL = "sonnet"
 DEFAULT_MAX_NEW = 15
 CALL_CHARS = 90_000
+MATERIAL_CHARS = 30_000
 REPORT_DIR = ".curator"
 RESERVED = frozenset({"readme", "memory", "claude", "agents", "index", "note"})
 SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:#/-]{0,80}$")
@@ -229,14 +230,14 @@ def runner_from_env(model: str = DEFAULT_MODEL) -> Runner:
 
     engine = os.environ.get("KB_CURATE_ENGINE") or ""
     if not engine:
-        found = (name for name, agent in AGENTS.items() if shutil.which(agent.binary))
+        found = (n for n, agent in AGENTS.items() if agent.found and shutil.which(agent.binary))
         engine = "subscription" if shutil.which("claude") else next(found, "")
     if not engine:
         raise ValueError(
             "no coding agent found here to do the curation: set KB_CURATE_ENGINE to openai or api"
         )
-    # A Claude model says nothing to the others: each then takes its own default.
-    other = None if model in ApiRunner.MODELS or model.startswith("claude-") else model
+    # Claude Code's short names say nothing to the others: each then takes its own default.
+    other = None if model in ApiRunner.MODELS else model
     if engine == "subscription":
         return ClaudeRunner(model)
     if engine in AGENTS:
@@ -503,16 +504,21 @@ def _select(
 
 def _batches(blocks: list[tuple[str, str]], catalog: str) -> list[str]:
     header = f"# Catalog of existing notes\n\n{catalog}\n\n# Material of the day\n\n"
+    # The catalog grows with the base: the material keeps its share of a call all the same.
+    room = max(CALL_CHARS - len(header), MATERIAL_CHARS)
     batches: list[str] = []
     current = header
     for name, text in blocks:
         block = f"## {name}\n\n{text}\n\n"
-        while len(block) > CALL_CHARS - len(header):
-            cut = block.rfind("\n**", 0, CALL_CHARS - len(header)) or CALL_CHARS - len(header)
+        while len(block) > room:
+            # Cut before a turn of the second half, else anywhere: a cut near the start would
+            # leave the next round the same text, for ever.
+            cut = block.rfind("\n**", room // 2, room)
+            cut = cut if cut > 0 else room
             batches.append(current + block[:cut] if current != header else header + block[:cut])
             current = header
             block = f"## {name} (continued)\n\n{block[cut:]}"
-        if len(current) + len(block) > CALL_CHARS and current != header:
+        if len(current) + len(block) > len(header) + room and current != header:
             batches.append(current)
             current = header
         current += block

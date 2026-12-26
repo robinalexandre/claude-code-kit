@@ -129,14 +129,14 @@ Where this page says Claude reads or looks at something, it is that agent.
 | `codex` | Codex (`codex exec`) | yes | with the real CLI |
 | `gemini` | Gemini CLI | no | command only |
 | `copilot` | GitHub Copilot CLI | yes | command only |
-| `opencode` | OpenCode, on the model set in it | yes | command only |
+| `opencode` | OpenCode, on the model set in it; only when named, as one never set up answers from a free service | yes | with the real CLI |
 | `api` | Anthropic's API: `KB_ANTHROPIC_API_KEY`, else `ANTHROPIC_API_KEY` | yes | in use |
 | `openai` | any service with OpenAI's API (OpenAI, Gemini, Mistral, Ollama…): `KB_OPENAI_URL`, `KB_OPENAI_API_KEY`, and a model in `KB_CURATE_MODEL` | if the model sees | made-up answers |
 
 "Command only": the options come from the CLI's own help and the tests run a stand-in, not a
 signed-in account. Cursor's sessions are read, but its CLI does not write the notes. An agent is
-only asked for text: it runs in an empty folder, with its tools denied or, for Codex, a
-read-only sandbox without its shell.
+only asked for text: it runs in an empty folder without `kb`'s own keys, its tools denied (for
+Codex: a read-only sandbox, no shell, no web search, no connected app).
 
 ## Use
 

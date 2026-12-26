@@ -26,6 +26,7 @@ from urllib.parse import unquote, urlsplit
 from kb.extract import Session, _repo_label, _timestamp, clean
 
 CLAUDE = "claude"
+CURATION = "kb-curation-"
 MAX_FILE_BYTES = 200 * 1024 * 1024
 ROLLOUT = re.compile(r"rollout-.{19}-([0-9a-f-]{36})(?:_[0-9a-f-]{36})?\.jsonl")
 PATCHED = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
@@ -72,7 +73,8 @@ def other_sessions(
             continue
         try:
             for session in reader(day):
-                if session.user_messages:
+                # An agent may keep the calls the curator itself made to it.
+                if session.user_messages and CURATION not in session.repo:
                     session.agent = name
                     # Titles are often the first prompt, and may hold what it held.
                     session.title = _line(session.title)
@@ -421,7 +423,14 @@ def _gemini(day: Day, path: Path) -> Session | None:
     # A message is written again each time it grows: its last version counts.
     messages: dict[str, dict[str, Any]] = {}
     for record in records:
-        if isinstance(record.get("sessionId"), str):
+        if isinstance(record.get("$set"), dict):
+            session.title = record["$set"].get("summary") or session.title
+        elif "$rewindTo" in record:
+            # That message and all after it are gone; one it does not know empties the chat.
+            ids = list(messages)
+            back = ids.index(record["$rewindTo"]) if record["$rewindTo"] in messages else 0
+            messages = {key: messages[key] for key in ids[:back]}
+        elif isinstance(record.get("sessionId"), str):
             if record.get("kind") == "subagent":
                 return None
             session.id = record["sessionId"]
