@@ -151,3 +151,5 @@ design; not the screenshot of a bug), with no limit on how many, in the same rep
 in `~/.claude/kb/kb.env` stops this part.
 Then `kb link --apply` links the notes that read alike (report in
 `<notes folder>/.curator/<day>-links.md`) and `kb site` rebuilds the page.
+
+A run that failed, or no day curated for more than three, is said at the next session start.

@@ -109,6 +109,19 @@ curated() { : > "$T/calls"; KB_BIN="$T/fake-kb" bash "$KIT/skills/kb/morning.sh"
 check "morning.sh: a week back the first time" '[ "$(curated)" = 7 ]'
 check "morning.sh: nothing twice" '[ "$(curated)" = 0 ]'
 
+# A curation that stopped is said at session start.
+start() { echo '{}' | KB_BIN="$T/fake-kb" bash "$KIT/skills/kb/recall.sh" start; }
+stopped() { [[ "$(start)" == *"morning curation is not writing notes"* ]]; }
+check "recall start: quiet while the curation works" '! stopped'
+printf '#!/bin/sh\n[ "$1" = curate ] && { echo "no agent here"; exit 1; }\nexit 0\n' > "$T/broken-kb" && chmod +x "$T/broken-kb"
+echo 2020-01-01 > "$HOME/.claude/kb/curated-until"
+check "recall start: says when no run finished for days" 'stopped && [[ "$(start)" == *"no run finished"* ]]'
+KB_BIN="$T/broken-kb" bash "$KIT/skills/kb/morning.sh"
+check "recall start: says why the last run failed" 'stopped && [[ "$(start)" == *"no agent here"* ]]'
+check "recall start: quiet when the curation is off" '! KB_CURATE=off stopped'
+curated > /dev/null
+check "recall start: quiet again once a run works" '! stopped'
+
 # update.sh, on a clone of a kit whose package moves; pip is a stand-in that notes its calls.
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 git init -q -b main "$T/kit" && mkdir -p "$T/kit/skills/kb/package"

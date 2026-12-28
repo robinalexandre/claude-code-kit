@@ -1,6 +1,7 @@
 #!/bin/bash
 # Usage: kb-recall.sh start|prompt   (hook input JSON on stdin)
-# start (SessionStart): when to search the knowledge base, then the notes that mention this repo or its branch,
+# start (SessionStart): when to search the knowledge base, whether the morning curation stopped,
+#   then the notes that mention this repo or its branch,
 #   beyond the repo's own memory, which Claude Code already loads; then refreshes the
 #   index in the background.
 # prompt (UserPromptSubmit): notes closest to the prompt, by words and by meaning (hybrid
@@ -54,7 +55,24 @@ rule() {
 
 start() {
   rule
+  curation_stopped
   repo_notes
+}
+
+# The morning run has no screen: a failure it noted (curate-failed, by morning.sh), or no day
+# curated for more than three, which is what a run that crashed leaves, is told here.
+curation_stopped() {
+  local state="$HOME/.claude/kb" last limit why=""
+  [ "${KB_CURATE:-on}" != off ] || return
+  last=$(cat "$state/curated-until" 2>/dev/null)
+  if [ -s "$state/curate-failed" ]; then
+    why=$(head -1 "$state/curate-failed" | tr -d '\r' | cut -c1-240)
+  elif [ -n "$last" ]; then
+    limit=$(date -d "-4 days" +%F 2>/dev/null || date -v-4d +%F)
+    [ "$last" \< "$limit" ] && why="no run finished"
+  fi
+  [ -n "$why" ] || return
+  printf 'Knowledge base: the morning curation is not writing notes on this computer (last day done: %s; %s). Tell the user in your first message, and offer to look into it; the log is %s.\n' "${last:-none}" "$why" "$state/curate.log"
 }
 
 repo_notes() {

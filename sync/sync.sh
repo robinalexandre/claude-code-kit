@@ -222,8 +222,9 @@ case "$(uname -s)" in
     }
     ;;
   *)
-    # Hooks and launchd start with a bare PATH that misses Homebrew, where git-crypt lives.
-    for d in /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin; do
+    # Hooks and launchd start with a bare PATH that misses Homebrew, where git-crypt lives,
+    # and ~/.local/bin, where claude lives (the morning curation needs it).
+    for d in /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin "$HOME/.local/bin"; do
       if [ -d "$d" ]; then case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; fi
     done
     HOME_FWD=$HOME
