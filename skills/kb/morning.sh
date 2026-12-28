@@ -46,7 +46,10 @@ for day in ${days[@]+"${days[@]}"}; do
   printf '%s curate %s\n' "$(date '+%F %T')" "$day" >>"$LOG"
   if "$KB" curate --day "$day" >>"$LOG" 2>&1; then
     printf '%s\n' "$day" >"$STATE/curated-until"
+    rm -f "$STATE/curate-failed"
   else
+    # Read by recall.sh, which tells the user at the next session start.
+    printf '%s: %s\n' "$day" "$(tail -n 1 "$LOG")" >"$STATE/curate-failed"
     printf '%s curate %s failed\n' "$(date '+%F %T')" "$day" >>"$LOG"
     break
   fi
