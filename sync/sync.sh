@@ -5,6 +5,8 @@
 #   now      syncs right away and says what happened
 #   fresh    syncs and waits for it, unless a sync already succeeded today
 #   morning  the scheduled daily run: syncs, then runs each ~/.claude/skills/*/morning.sh
+#   daily    the same, scheduled at several times: the first of the day is morning, the others sync
+#            and run each skill's again.sh (what the morning could not do)
 #   poll     asks the remote whether main moved; syncs only when it did (panes call it every minute)
 #   status   shows this machine's sync state
 #   pause    stops every sync on this computer until resume (pause [why])
@@ -116,7 +118,7 @@ case "${1:-}" in
     echo "sync resumed on this computer"
     exit 0
     ;;
-  bg | start | poll | fresh | morning | run | now | install | backup | bridge)
+  bg | start | poll | fresh | morning | daily | run | now | install | backup | bridge)
     if [ -f "$STATE/paused" ] && [ -z "${SYNC_FORCE:-}" ]; then
       case "$1" in
         poll) echo "head $(poll_head)" ;;
@@ -179,7 +181,7 @@ esac
 case "${1:-}" in
   # A pull can rewrite sync.sh while bash is still reading it, so the commands
   # that pull run from a private copy.
-  run | now | install | fresh | morning | backup | bridge)
+  run | now | install | fresh | morning | daily | backup | bridge)
     if [ -z "${SYNC_DIR:-}" ]; then
       mkdir -p "$SYNC/.state"
       find "$SYNC/.state" -maxdepth 1 -name 'run-*.sh' -mmin +60 -exec rm -f {} + 2> /dev/null
@@ -1709,24 +1711,39 @@ fresh() {
 }
 
 morning() {
-  local f
   lock 60 || return 0
+  date +%Y-%m-%d > "$STATE/morning-day"
+  sync_then morning
+}
+
+daily() {
+  [ "$(cat "$STATE/morning-day" 2> /dev/null)" = "$(date +%Y-%m-%d)" ] || {
+    morning
+    return 0
+  }
+  lock 60 || return 0
+  sync_then again
+}
+
+# sync_then STEP: with the lock held, a full sync, then the STEP.sh of each skill.
+sync_then() {
+  local f
   sync_retry force
   unlock
   after_sync
   {
-    for f in "$CLAUDE"/skills/*/morning.sh; do printf '%s\n' "$f"; done
-    plugin_hooks morning.sh
+    for f in "$CLAUDE"/skills/*/"$1.sh"; do printf '%s\n' "$f"; done
+    plugin_hooks "$1.sh"
   } | while IFS= read -r f; do
     [ -f "$f" ] || continue
-    say "morning: ${f#"$CLAUDE"/}"
+    say "$1: ${f#"$CLAUDE"/}"
     bash "$f" >> "$STATE/log" 2>&1 < /dev/null
   done
   return 0
 }
 
-# plugin_hooks FILE: the FILE (morning.sh, on-sync.sh) of each skill installed as a plugin from the
-# claude-code-kit marketplace, unless a copy in ~/.claude/skills already runs.
+# plugin_hooks FILE: the FILE (morning.sh, again.sh, on-sync.sh) of each skill installed as a plugin
+# from the claude-code-kit marketplace, unless a copy in ~/.claude/skills already runs.
 plugin_hooks() {
   local name root
   jq -r '.plugins // {} | to_entries[] | select(.key | endswith("@claude-code-kit"))
@@ -2247,6 +2264,7 @@ case "${1:-}" in
   now) VERBOSE=1 run force 60 ;;
   fresh) fresh "${2:-60}" ;;
   morning) morning ;;
+  daily) daily ;;
   status) status ;;
   install)
     VERBOSE=1
@@ -2277,7 +2295,7 @@ case "${1:-}" in
     echo "wrote ~/.claude-sync/.stignore"
     ;;
   *)
-    echo "usage: sync.sh start|bg|now|fresh|morning|status|install|init|crypt|tidy|backup|bridge|stignore" >&2
+    echo "usage: sync.sh start|bg|now|fresh|morning|daily|status|install|init|crypt|tidy|backup|bridge|stignore" >&2
     exit 2
     ;;
 esac

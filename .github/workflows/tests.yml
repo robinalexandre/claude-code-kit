@@ -88,6 +88,8 @@ jobs:
         run: |
           case "$RUNNER_OS" in Linux) sudo apt-get install -y ffmpeg ;; macOS) brew install ffmpeg ;; Windows) choco install -y ffmpeg ;; esac
           bash tests/sprint-demo.sh
+      - name: The daily sync, once or several times a day
+        run: bash tests/daily-sync.sh
       - name: The sync's minute poll
         run: bash tests/sync-poll.sh
       - name: The sync's encrypted folders

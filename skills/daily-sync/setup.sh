@@ -14,9 +14,10 @@ if [ ! -d "$HOME/.claude-sync/.git" ]; then
   exit 0
 fi
 bash "$SK/schedule.sh" status || true
-time=$(reply daily-sync.time "Time of the daily sync, 24 h (- for none):" 09:00)
+time=$(reply daily-sync.time "Time of the daily sync, 24 h, or several with a space (- for none):" 09:00)
 case "$time" in
   -) bash "$SK/schedule.sh" off && kit_setup_mark daily-sync declined ;;
-  [0-2][0-9]:[0-5][0-9]) bash "$SK/schedule.sh" on "$time" && kit_setup_mark daily-sync done ;;
+  # shellcheck disable=SC2086 # several times, one argument each
+  [0-2][0-9]:[0-5][0-9]*) bash "$SK/schedule.sh" on $time && kit_setup_mark daily-sync done ;;
   *) echo "  Not a time (HH:MM): nothing changed." ;;
 esac

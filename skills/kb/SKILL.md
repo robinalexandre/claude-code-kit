@@ -152,4 +152,6 @@ in `~/.claude/kb/kb.env` stops this part.
 Then `kb link --apply` links the notes that read alike (report in
 `<notes folder>/.curator/<day>-links.md`) and `kb site` rebuilds the page.
 
-A run that failed, or no day curated for more than three, is said at the next session start.
+A run that failed, or no day curated for more than three, is said at the next session start. With
+the daily sync scheduled several times a day, `again.sh` runs the morning's work once more at the
+later times when yesterday is not curated yet, and does nothing when it is.
