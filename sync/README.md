@@ -33,7 +33,7 @@ When the same non-JSON file (a `CLAUDE.md`, a memory, a skill…) differs on two
 Hooks in the shared settings run `sync.sh`:
 
 - **Session start:** shows open handoff notes from the other computers, then syncs in the background. `sync.sh fresh` lets a skill wait for that sync in the background (the reminders skill does).
-- **Every morning** (with the [daily-sync](../skills/daily-sync/SKILL.md) skill): `sync.sh morning` syncs, then runs each `~/.claude/skills/*/morning.sh` (the [reminders](../skills/reminders/SKILL.md) skill notifies the day's reminders).
+- **Every morning** (with the [daily-sync](../skills/daily-sync/SKILL.md) skill): `sync.sh morning` syncs, then runs each `~/.claude/skills/*/morning.sh` (the [reminders](../skills/reminders/SKILL.md) skill notifies the day's reminders). Scheduled at several times, it is `sync.sh daily`: the first run of the day does all that, the later ones sync and run only each skill's `again.sh` (what the morning could not do).
 - **After each reply and at session end:** copies local changes into the repo, commits, pulls with a rebase, applies what came from the other computers, pushes. All in the background.
 - **While a session is open** (with the [reminders-handoffs](../mods/reminders-handoffs) mod): `sync.sh poll` asks the remote whether `main` moved, every minute while its pane is open and every five minutes otherwise (one `git ls-remote`, any host; one check per computer however many sessions are open). It syncs only when another computer pushed, with a light pull: the repo scan and the MCP servers run again only when what came in touches them. Every session on the computer sees the new head and reads again, so a reminder or a handoff written elsewhere shows within a minute.
 

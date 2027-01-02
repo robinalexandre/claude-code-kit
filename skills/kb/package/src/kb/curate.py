@@ -149,7 +149,7 @@ class ClaudeRunner:
             cmd, input=material, capture_output=True, text=True, timeout=self.timeout, env=env
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"claude -p failed ({proc.returncode}): {proc.stderr.strip()[:500]}")
+            raise RuntimeError(f"claude -p failed ({proc.returncode}): {failure_reason(proc)}")
         try:
             data = last_result(proc.stdout) if shown else json.loads(proc.stdout)
         except ValueError as exc:
@@ -157,6 +157,15 @@ class ClaudeRunner:
         if data.get("is_error"):
             raise RuntimeError(f"claude -p error: {data.get('result')}")
         return str(data.get("result") or "")
+
+
+def failure_reason(proc: subprocess.CompletedProcess[str]) -> str:
+    """Why ``claude -p`` failed, on one line: it says so in its JSON answer, not on stderr."""
+    try:
+        said = str(last_result(proc.stdout).get("result") or "")
+    except ValueError:
+        said = ""
+    return " ".join((said or proc.stderr or proc.stdout).split())[:500] or "no reason given"
 
 
 def last_result(output: str) -> dict[str, Any]:

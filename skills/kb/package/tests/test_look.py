@@ -325,6 +325,23 @@ def test_claude_is_shown_pictures_through_its_streaming_input(tmp_path: Path):
     assert runner("s", "m", [("Picture 1:", [Picture("image/png", png())])]) == "text image text"
 
 
+@pytest.mark.parametrize(
+    ("out", "err", "reason"),
+    [
+        (json.dumps({"type": "result", "result": "API:\nno route"}), "", "API: no route"),
+        ("", "Not logged in", "Not logged in"),
+        ("plain words", "", "plain words"),
+        ("", "", "no reason given"),
+    ],
+)
+def test_a_failed_call_says_why(monkeypatch, out: str, err: str, reason: str):
+    failed = curate.subprocess.CompletedProcess(["claude"], 1, out, err)
+    monkeypatch.setattr(curate.subprocess, "run", lambda *_, **__: failed)
+    with pytest.raises(RuntimeError) as caught:
+        ClaudeRunner()("s", "m")
+    assert str(caught.value) == f"claude -p failed (1): {reason}"
+
+
 def test_the_api_is_sent_the_pictures(monkeypatch):
     sent = {}
 
